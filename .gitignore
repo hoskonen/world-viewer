@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# scene dumps (python viewer.py --dump scene.json)
+*.scene.json
+scene.json
+
+# caches live in F:\ClaudeTemp\world-viewer, but keep strays out too
+*.sqlite
+*.sqlite-journal
+
+.vscode/*
+!.vscode/tasks.json
+
+.DS_Store
+Thumbs.db

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>World viewer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='5' width='7' height='9' fill='%23e8b64c'/%3E%3Crect x='8' y='2' width='6' height='12' fill='%234cc9a8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{ "imports": { "three": "/vendor/three.module.min.js", "three/addons/": "/vendor/" } }
+</script>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <h1>World viewer</h1>
+    <div id="scene-title" class="muted">loading…</div>
+  </header>
+
+  <section>
+    <form id="search-form" autocomplete="off">
+      <input id="search" placeholder="FormID, Plugin.esp:ID, EditorID, x,y or cell x,y" spellcheck="false">
+    </form>
+    <div id="search-results"></div>
+  </section>
+
+  <section>
+    <h2>Area</h2>
+    <div class="row">
+      <label>Radius <input id="radius" type="number" min="500" max="16000" step="500" value="3000"></label>
+      <button id="load-here" title="Load the area around the point the camera orbits">Load here</button>
+    </div>
+    <div class="row">
+      <button id="reload" title="Re-read the load order (after changing plugins in MO2) and rebuild the scene">Re-read load order</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Colour by</h2>
+    <div class="row radios">
+      <label title="The plugin that first placed the ref"><input type="radio" name="color" value="p" checked> placed by</label>
+      <label title="The plugin whose copy of the ref wins"><input type="radio" name="color" value="w"> winner</label>
+      <label title="The last plugin that edits the ref, ignoring generated ones (Synthesis, DynDOLOD, Occlusion, Bashed Patch)"><input type="radio" name="color" value="lr"> last real edit</label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Show</h2>
+    <div class="checks">
+      <label class="slider" title="Real meshes: the model each object uses, found the way the game finds it (loose files in MO2 mods, then archives). Boxes: the object bounds (OBND)">shapes
+        <select id="shape-mode"><option value="meshes" selected>real meshes</option><option value="boxes">boxes</option></select></label>
+      <label><input type="checkbox" data-show="object" checked> objects <span class="n" id="n-object"></span></label>
+      <label class="slider" title="Rocks, cliffs, snow drifts, trees and plants: their boxes are much bigger than their shapes. Outlines: see-through">rocks, drifts, trees <span class="n" id="n-nat"></span>
+        <select id="nat-mode"><option value="solid" selected>solid</option><option value="outline">see-through</option><option value="hidden">hidden</option></select></label>
+      <label><input type="checkbox" data-show="actor" checked> actors <span class="n" id="n-actor"></span></label>
+      <label><input type="checkbox" data-show="marker"> markers <span class="n" id="n-marker"></span></label>
+      <label><input type="checkbox" data-show="light"> lights <span class="n" id="n-light"></span></label>
+      <label><input type="checkbox" data-show="fx"> effects, volumes <span class="n" id="n-fx"></span></label>
+      <label title="A small colour key in the corner of the view, for the plugins shown"><input type="checkbox" id="show-key" checked> colour key in the view</label>
+      <label title="Write the plugin's name on the objects nearest the point the camera orbits (up to 40)"><input type="checkbox" id="show-names"> plugin names on objects</label>
+      <label class="slider">opacity <input id="box-opacity" type="range" min="0.15" max="1" step="0.05" value="1"></label>
+      <label><input type="checkbox" id="show-terrain" checked> terrain</label>
+      <label><input type="checkbox" id="show-grid" checked> cell grid</label>
+      <label><input type="checkbox" id="tint-terrain"> tint terrain by LAND winner</label>
+      <label class="slider">terrain opacity <input id="terrain-opacity" type="range" min="0.1" max="1" step="0.05" value="1"></label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Initially disabled</h2>
+    <div class="checks">
+      <label class="strong"><input type="checkbox" id="dis-hide-all"> hide all initially disabled</label>
+      <div id="dis-sub">
+        <label title="The ref's own Initially Disabled flag"><input type="checkbox" data-dis="disabled" checked> own flag <span class="n" id="n-disabled"></span></label>
+        <label title="Off at start because its enable parent is disabled (or enabled, if set to opposite)"><input type="checkbox" data-dis="parent" checked> through enable parent <span class="n" id="n-parent"></span></label>
+        <label title="Moved below the world (z under -20000), xEdit's 'undelete and disable'"><input type="checkbox" data-dis="parked"> parked below the world <span class="n" id="n-parked"></span></label>
+        <label><input type="checkbox" data-dis="deleted"> deleted <span class="n" id="n-deleted"></span></label>
+        <label title="Draw disabled refs as see-through outlines instead of solid boxes"><input type="checkbox" id="dis-ghost" checked> draw as ghosts</label>
+      </div>
+      <button id="list-disabled">List disabled</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Problems</h2>
+    <div class="checks">
+      <label class="strong"><input type="checkbox" id="prob-on"> highlight problems</label>
+      <label><input type="checkbox" data-prob="clip" checked> <span class="sw" style="background:#ff2d2d"></span>clipping with another plugin <span class="n" id="n-clip"></span></label>
+      <label class="slider">min depth <input id="clip-depth" type="range" min="8" max="256" step="8" value="16"> <span id="clip-depth-v">16</span></label>
+      <label title="Rocks, cliffs, snow drifts, trees and plants: their boxes are much bigger than their shapes. Outlines: see-through"><input type="checkbox" id="clip-nat" checked> ignore rocks, cliffs, drifts, trees</label>
+      <label title="Check each box clip on the real meshes: pairs whose shapes don't cross are dropped, and the depth becomes how far one shape goes behind the other's surface. Needs real meshes loaded"><input type="checkbox" id="clip-mesh" checked> check on real meshes</label>
+      <div class="row pair">
+        <select id="clip-a" title="Only clips involving this plugin"><option value="-1">any plugin</option></select>
+        <span>vs</span>
+        <select id="clip-b" title="…against this plugin"><option value="-1">any plugin</option></select>
+      </div>
+      <label><input type="checkbox" data-prob="float" checked> <span class="sw" style="background:#ff9f1a"></span>floating <span class="n" id="n-float"></span></label>
+      <label><input type="checkbox" data-prob="multi" checked> <span class="sw" style="background:#e040fb"></span>moved by 2+ plugins <span class="n" id="n-multi"></span></label>
+      <button id="list-problems">List problems</button>
+      <button id="patch-report" title="How much work it is to make the two plugins picked above fit: shared records, clips, terrain, navmesh, existing patches">Patch effort report</button>
+    </div>
+  </section>
+
+  <section id="diffbar" hidden></section>
+
+  <section class="grow">
+    <div id="offbar" hidden></div>
+    <h2>Plugins <span class="legend-tools"><a href="#" id="lg-all">all</a> · <a href="#" id="lg-none">none</a> · <a href="#" id="lg-vanilla">hide vanilla</a> · <a href="#" id="lg-gen">hide generated</a></span></h2>
+    <div id="legend"></div>
+  </section>
+</aside>
+
+<main id="view">
+  <div id="labels"></div>
+  <div id="tip"></div>
+  <div id="status"></div>
+  <div id="objlabels"></div>
+  <div id="key"></div>
+  <div id="help">drag: orbit · right-drag: pan · wheel: zoom · click: select · double-click: orbit there · F: focus selection · Esc: clear</div>
+</main>
+
+<aside id="panel" hidden>
+  <button id="panel-close" title="Close">×</button>
+  <div id="panel-body"></div>
+</aside>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

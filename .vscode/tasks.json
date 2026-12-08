@@ -1,0 +1,107 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "World viewer: Winterhold market",
+      "type": "process",
+      "command": "python",
+      "args": ["viewer.py", "--at=110500,102500", "--radius", "4000"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
+      "label": "World viewer: around a ref",
+      "type": "process",
+      "command": "python",
+      "args": ["viewer.py", "--ref", "${input:ref}", "--radius", "${input:radius}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
+      "label": "World viewer: at coordinates",
+      "type": "process",
+      "command": "python",
+      "args": ["viewer.py", "--at=${input:at}", "--radius", "${input:radius}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
+      "label": "World viewer: area of a plugin",
+      "type": "process",
+      "command": "python",
+      "args": ["viewer.py", "--plugin", "${input:plugin}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
+      "label": "World viewer: patch effort report",
+      "type": "process",
+      "command": "python",
+      "args": ["viewer.py", "--report", "${input:pluginA}", "${input:pluginB}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
+      "label": "World viewer: stage 1 tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_stage1.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: off/diff tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_offdiff.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: mesh tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_meshes.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: mesh clip tests",
+      "type": "process",
+      "command": "node",
+      "args": ["tests/test_meshclip.mjs"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: report tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_report.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    }
+  ],
+  "inputs": [
+    { "id": "ref", "type": "promptString", "description": "Ref: load-order FormID, Plugin.esp:FORMID or EditorID", "default": "WinterholdDestruction.esm:008BF9" },
+    { "id": "at", "type": "promptString", "description": "x,y in Tamriel", "default": "110500,102500" },
+    { "id": "radius", "type": "promptString", "description": "Radius in game units", "default": "3000" },
+    { "id": "plugin", "type": "promptString", "description": "Plugin file name", "default": "WinterholdDestruction.esm" },
+    { "id": "pluginA", "type": "promptString", "description": "First plugin", "default": "WinterholdDestruction.esm" },
+    { "id": "pluginB", "type": "promptString", "description": "Second plugin", "default": "ClefJ's Winterhold.esp" }
+  ]
+}

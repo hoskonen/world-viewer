@@ -154,7 +154,8 @@ button.mini.on { background: #3d8bff; border-color: #3d8bff; color: #fff; }
 #pl-rows .it .x { margin-left: auto; padding: 0 6px; font-size: 11px; line-height: 16px; }
 #pl-rows .empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
 #plist .pfoot { display: flex; gap: 5px; align-items: center; padding: 5px 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
-#plist .pfoot label { margin-right: auto; color: var(--muted); font-size: 12px; cursor: pointer; }
+#plist .pfoot label { color: var(--muted); font-size: 12px; cursor: pointer; }
+#plist .pfoot label + label { margin-right: auto; }
 #plist .pfoot button { font-size: 12px; }
 #objlabels div .cnt { opacity: .7; font-weight: 400; margin-left: 4px; }
 #objlabels div.grp { border: 1px solid currentColor; }
@@ -162,3 +163,5 @@ button.mini.on { background: #3d8bff; border-color: #3d8bff; color: #fff; }
 #rect { position: absolute; border: 1px dashed #ffd24a; background: rgba(255,210,74,.08); pointer-events: none; z-index: 5; }
 #rect.sub { border-color: #ff8a80; background: rgba(255,90,90,.08); }
 #rect[hidden] { display: none; }
+#plist.preview { border-color: #ff4fd8; }
+#plist.preview .pl-title::after { content: ' · preview'; color: #ff4fd8; font-weight: 400; }

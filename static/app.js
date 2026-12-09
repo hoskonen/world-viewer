@@ -38,7 +38,7 @@ const S = {
   colorCache: new Map(), // plugin name -> colour, so colours stay put when plugins are turned off
   selected: null,
   picked: new Set(),     // keys of the selected refs (shift-click adds); S.selected is the one in the details card
-  plist: { items: [], undo: 0, show: true, open: false },   // the disable list (server, per profile)
+  plist: { items: [], keys: new Set(), undo: 0, show: true, open: false, preview: false },   // the disable list (server, per profile)
 };
 const DIFF_COLORS = {
   added: new THREE.Color('#2ecc71'), moved: new THREE.Color('#3d8bff'), disabled: new THREE.Color('#ff3b3b'),
@@ -239,7 +239,7 @@ function placeNames(w, h) {
     return S.data.diff ? (r.d ? DIFF_COLORS[r.d] : GRAY) : (S.colors[i] || GRAY);
   };
   // initially disabled refs get their own labels: a red ✕ and the name in red
-  const offAtStart = (r) => r.st !== 'enabled' && r.st !== 'unknown';
+  const offAtStart = (r) => (r.st !== 'enabled' && r.st !== 'unknown') || previewOff(r);
   const textOf = (r) => (offAtStart(r) ? '✕ ' : '') + shortName(pluginName(colorIdx(r))) + (S.data.diff && r.d ? ` · ${r.d}` : '');
   // where each object is on screen, nearest the orbit point first
   const spots = [];
@@ -360,7 +360,12 @@ const floatSev = (r) => (r.float ? floatSeverity(r.cls) : 0);
 const MULTI_SEV = LOW;   // two plugins moving the same ref: mostly patches doing their job
 const sevChip = (v) => `<span class="sev sev${v}" title="${SEV_NAMES[v]} severity">${SEV_NAMES[v][0].toUpperCase()}</span>`;
 // the highest severity among an object's problems that are switched on
+// preview: refs in the disable list count as disabled at start (drawn as ghosts, no problems of their own,
+// and gone as the other side of a clip)
+const previewOff = (r) => S.plist.preview && S.plist.keys.has(r.k);
+
 function refSeverity(r) {
+  if (previewOff(r)) return 0;
   let v = 0;
   if (S.prob.clip) for (const p of clipPairs(r)) v = Math.max(v, p[4]);
   if (S.prob.ground) v = Math.max(v, groundSev(r));
@@ -370,11 +375,11 @@ function refSeverity(r) {
 }
 
 function clipPairs(r) {
-  if (!r.clip) return [];
+  if (!r.clip || previewOff(r)) return [];
   const out = [];
   for (const [k, boxDepth] of r.clip) {
     const o = S.byKey.get(k);
-    if (!o) continue;
+    if (!o || previewOff(o)) continue;
     if (S.prob.nat && (r.nat || o.nat)) continue;
     const { a, b } = S.prob;
     if (a >= 0 && b >= 0 && !((r.lr === a && o.lr === b) || (r.lr === b && o.lr === a))) continue;
@@ -527,6 +532,7 @@ function groundText(r, html = true) {
 const groundShort = (r) => (r.ground.lift >= r.ground.sink ? `lifted ${r.ground.lift}` : `sunk ${r.ground.sink}`);
 
 function problemOf(r) {
+  if (previewOff(r)) return null;
   if (S.prob.clip && clipPairs(r).length) return 'clip';
   if (S.prob.ground && r.ground && groundSev(r) >= S.prob.sev) return 'ground';
   if (S.prob.float && r.float && floatSev(r) >= S.prob.sev) return 'float';
@@ -545,6 +551,7 @@ function drawMode(r) {
   const natMode = r.plant ? S.plant : r.nat ? S.nat : 'solid';
   if (natMode === 'hidden') return null;
   const shape = natMode === 'outline' ? 'ghost' : 'solid';
+  if (previewOff(r)) return S.dis.hideAll || !S.dis.ghost ? null : 'ghost';
   if (r.st === 'enabled' || r.st === 'unknown') return shape;
   if (S.dis.hideAll || !S.dis[r.st]) return null;
   return S.dis.ghost ? 'ghost' : shape;
@@ -703,7 +710,7 @@ function buildObjects() {
   // outlines: every box; for meshes only the see-through ones and those with a problem
   const meshed = (r) => geoOf(r) !== undefined;
   const solidEdges = boxes.solid.concat(solid.filter((r) => meshed(r) && probs.get(r)));
-  const ghostEdges = boxes.ghost.concat(ghost.filter((r) => meshed(r) && (probs.get(r) || r.st !== 'enabled')));
+  const ghostEdges = boxes.ghost.concat(ghost.filter((r) => meshed(r) && (probs.get(r) || r.st !== 'enabled' || previewOff(r))));
   groups.objects.add(edgeLines(solidEdges, edgeColor, new THREE.LineBasicMaterial({ vertexColors: true })));
   groups.objects.add(edgeLines(ghostEdges, (r) => probs.get(r) ? PROB_COLORS[probs.get(r)] : refColor(r, false),
     new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 })));
@@ -1034,7 +1041,7 @@ function updateCounts() {
   $('n-nat').textContent = by((r) => r.nat && !r.plant);
   $('n-plant').textContent = by((r) => r.plant);
   for (const k of ['disabled', 'parent', 'parked', 'deleted']) $('n-' + k).textContent = by((r) => r.st === k);
-  const shown = refs.filter((r) => drawMode(r));
+  const shown = refs.filter((r) => drawMode(r) && !previewOff(r));
   $('n-clip').textContent = S.prob.clip ? shown.filter((r) => clipPairs(r).length).length : '';
   let fine = 0;
   for (const r of refs) for (const [k] of r.clip || []) if (r.k < k && S.byKey.get(k) && fineMark(r, S.byKey.get(k)) === 'fine') fine++;
@@ -1766,7 +1773,7 @@ function renderReport(r) {
 }
 
 $('list-problems').onclick = () => {
-  const shown = S.data.refs.filter((r) => drawMode(r));
+  const shown = S.data.refs.filter((r) => drawMode(r) && !previewOff(r));
   const seen = new Set(), pairs = [];
   for (const r of shown) for (const [k, d, src, , sev] of clipPairs(r)) {
     const key = [r.k, k].sort().join('|');
@@ -1834,6 +1841,8 @@ function plistAdd(refs) {
 
 function setPlist(res) {
   S.plist.items = res.items || [];
+  S.plist.keys = new Set(S.plist.items.map((i) => i.k));
+  if (S.plist.preview && S.data) rebuild();
   S.plist.undo = res.undo || 0;
   renderPlist();
   buildSelection();
@@ -1884,6 +1893,20 @@ $('pl-add').onclick = () => {
 $('pl-undo').onclick = () => plistChange({ undo: true });
 $('pl-clear').onclick = () => { if (confirm(`Empty the disable list (${S.plist.items.length})? Undo brings it back.`)) plistChange({ clear: true }); };
 $('pl-show').onchange = (e) => { S.plist.show = e.target.checked; buildSelection(); };
+// how many refs have a problem (at the current filters), with the preview as it is now
+function problemCount() {
+  return S.data.refs.filter((r) => drawMode(r) && !previewOff(r) && refSeverity(r)).length;
+}
+$('pl-preview').onchange = (e) => {
+  const before = problemCount();
+  S.plist.preview = e.target.checked;
+  $('plist').classList.toggle('preview', S.plist.preview);
+  rebuild();
+  const after = problemCount();
+  const here = S.data.refs.filter((r) => S.plist.keys.has(r.k)).length;
+  status(S.plist.preview ? `preview: ${here} ref(s) from the disable list drawn as disabled; refs with a problem ${before} → ${after}`
+    : `preview off; refs with a problem ${before} → ${after}`);
+};
 $('pl-select').onclick = () => {
   const here = S.plist.items.map((i) => S.byKey.get(i.k)).filter(Boolean);
   if (!here.length) return;

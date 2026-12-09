@@ -28,7 +28,9 @@ pay off when patching area mods. Each one stands on its own.
 - **Export.** Problem and disabled lists as CSV or JSON.
 - **Disable selected, and a disable list** (memo, 2026-12-09). Making refs go away is the main thing an
   area patch does. Plan, in steps:
-  1. **Disable selected (preview).** In the details panel, "disable" draws the ref as if it were
+  1. ~~**Disable selected (preview).**~~ Done 2026-12-09 as **preview disabled** in the disable list
+     window (README, "Disable list"): every ref in the list at once. Not done: refs resting on a
+     previewed ref don't start floating. Was: In the details panel, "disable" draws the ref as if it were
      initially disabled. This lasts for the session only, like turning a plugin **off**, and
      problem counts and clips update. It answers "does the area look right without it?" before any
      plugin is touched.
@@ -56,25 +58,76 @@ pay off when patching area mods. Each one stands on its own.
   4. **Hand-off: three paths, from classic to direct.**
      - **Classic:** copy the IDs (load-order FormIDs for the CK, `Plugin.esp:ID` for xEdit) and set
        the flag one by one in the CK or xEdit. This works today, one ref at a time.
-     - **Middle ground (do this first):** the viewer writes the ID list and the existing xEdit script
-       `Edit Scripts\hoskope - Disable refs into patch.pas` (in SSEEdit 4.1.5f) does the rest. The
-       script copies each ref's winning record as an override into the patch, then disables it the way
-       ClefJ's and xEdit do: Initially Disabled, enable parent PlayerRef (opposite), Z −30000. Refs
-       already in the patch are just updated. Changes the script needs:
-       - the patch name is fixed in the script: read it from the list's first line, or ask with
-         `InputQuery`, so it works for a new or any existing patch;
-       - read `Plugin.esp:ID` as well as load-order FormIDs. Load-order IDs only match when xEdit has
-         the same load order as the viewer's profile, and light plugins (FE…) aren't supported now;
-       - the list file is `F:\ClaudeTemp\winterhold\disable_ids.txt` today. The viewer would write
-         `F:\ClaudeTemp\world-viewer\disable_ids.txt` (its cache folder, so still read-only towards
-         the game). Each line holds an ID plus a comment (base EditorID, plugin, cell), which the
-         script already ignores.
-       After xEdit saves, auto-reload shows the result, and the patch's Δ lists what it now disables.
+     - **Middle ground (do this first): the xEdit hand-off.** Planned with the user, 2026-12-09:
+       - **The script lives in this repo**, as `xedit/hoskope - Disable refs into patch.pas`, so the
+         script and the list format change together. It's copied into SSEEdit's `Edit Scripts`
+         folder to run (the README says how). The copy there now becomes the old version.
+       - **One file per plugin.** A run handles one source plugin's refs, so each run adds just that
+         plugin as a master and can be checked in xEdit before the next. The viewer writes
+         `F:\ClaudeTemp\world-viewer\disable\<patch>\<plugin>.txt`, one per winning plugin in the
+         list. "Plugin" means the **winning** plugin: the override is copied from the winning
+         record, so its edits are kept, and the patch needs it as a master.
+       - **The target patch is named in the file.** The disable list window gets "Write for xEdit"
+         with a patch picker: the active plugins, or a new name. File layout:
+         ```
+         ; patch: Winterhold - ER - ClefJ - Patch.esp
+         ; from: ClefJ's Winterhold.esp (12 refs)   profile CK   2026-12-09 18:40
+         ClefJ's Winterhold.esp:01F3E9 ; aaaCJWDLC2RRDoorLoad1 · WinterholdExterior05 27,24
+         Skyrim.esm:0DAEC5 ; Farmhouse05Destroyed02Snow · 26,25
+         ```
+         IDs are `Plugin.esp:ID` (origin plugin), which don't depend on the load order and work for
+         light plugins. The script finds the file by name, builds the file-relative FormID
+         (`MasterCount(f) shl 24` + ID; light plugins by their own index), then takes the winning
+         override.
+       - **Checks before writing, in the viewer** (it can read the patch's masters and load order):
+         - the patch loads **before** the winning plugin: its override would lose. Refuse;
+         - new masters the patch would gain: list them, and confirm;
+         - refs whose winning copy is already the patch: they're only updated (fine);
+         - refs already disabled at start: skipped (already done when added);
+         - refs with an **enable parent** (`XESP`): the parent decides their state and the game
+           ignores their own Initially Disabled flag, so the flag alone does nothing. List them apart
+           (with the parent and what it is), leave them out of the file, and let the user decide:
+           disable the parent instead, or handle them in the CK;
+         - step 3's warnings: children through an enable parent, linked refs, navmesh under it.
+       - **Script changes:** read the patch name from the first line (stop if it isn't loaded, or
+         offer to create it); read `Plugin.esp:ID` and still accept load-order IDs; ask which file to
+         run (`OpenDialog` in the `disable` folder); report per line (OK, SKIP with why) and a total.
+         **Disabling = the Initially Disabled flag only**, as ticking it in the CK does (the user,
+         2026-12-09: the patches are about normal objects). Position and enable parent are left as
+         they are. The old script also set enable parent PlayerRef (opposite) and Z −30000, which is
+         xEdit's way for *deleted* refs. That's not needed here, and it hides the objects in the CK.
+         The script skips a ref that has an enable parent, with a note, as a second guard.
+       - **After the run:** save in xEdit. Auto-reload shows the result, and the patch's Δ lists
+         what it disables now. Later the viewer could also mark list items as done (in the patch
+         and disabled) and offer to clear them.
+       - **Tests:** the viewer side writes the files from a made-up list and checks the format, the
+         grouping and the warnings. The script can't run outside xEdit; a small parser test (Python
+         reading the same lines the same way) keeps the two in step.
      - **Direct:** the esp toolkit's `patch.py` builds the patch from the list (`Patch.copy()` +
-       flags, Z) into `F:\ClaudeTemp`, for the user to install. Good for a new patch. Extending an
+       the Initially Disabled flag) into `F:\ClaudeTemp`, for the user to install. Good for a new patch. Extending an
        existing patch in place is riskier (it may be open in the CK), so leave that to xEdit.
   The viewer itself stays read-only: it writes only the list, never a plugin.
-- **Hide one object** (H) to look behind it, and a "selection and its neighbours" mode.
+- **Hidden objects: a view-only list** (the user, 2026-12-09). To reveal a big part of an area (look
+  behind a wall, under a roof, into a crowded corner), hide a few meshes, keep them hidden while working,
+  and bring them all back with one click. Separate from the disable list: it changes only the view and
+  never goes to a patch.
+  - **H** (and a button in the details card) hides the selection; **Shift+H** or "Unhide all" brings
+    everything back. A small "Hidden (5)" chip in the view lists them, with unhide per row.
+  - Kept while the page is open and over reloads (by `Plugin.esp:ID`). Saving it per profile like the
+    disable list is cheap if it turns out useful.
+  - Hidden refs drop out of picking, the rectangle and the name labels, but problems still count them
+    (they're still in the game).
+  - Also: a "selection and its neighbours" mode that hides everything else.
+- **Code audit** (the user, 2026-12-09). The project grew fast. Do a review pass for code quality:
+  - `static/app.js` is over 2,000 lines: split it into modules (state, scene building, selection and
+    picking, panels and lists, disable list, problems, overlay);
+  - repeated patterns: panel HTML built in strings, the same row markup in several lists, `S.byKey`
+    lookups with filters;
+  - dead code and old names (`openPanel` vs the details card, `S.selected` vs `S.picked`);
+  - `wv/scene.py` (the scene builder and `_problems` are long);
+  - error handling at the HTTP boundary;
+  - test coverage of the page code: only `severity.js` and the mesh clip worker are tested now.
+  Fix what the review finds in small steps, with the tests passing after each.
 - **Measure.** Distance and height difference between two picked points.
 - **Compare two refs.** Distance, overlap, and which plugin changed which field.
 - **Large areas.** Cache built scenes by load-order state, and load refs by cell when the radius is

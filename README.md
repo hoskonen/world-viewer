@@ -321,14 +321,20 @@ long pick.
 - The list is grouped by winning plugin. Click a row to fly there; a row from another area (greyed, with
   its worldspace and grid) loads a scene around it. × removes a row, **Undo** takes back the last add,
   remove or clear (up to 30 steps), and **Clear** asks first.
-- Refs in the list get pink outlines in the view (**outline in view**). **Select these** selects the ones
+- **Preview disabled** draws the area as if everything in the list were disabled at start. They become
+  ghosts, or vanish with **draw as ghosts** off, and get the red ✕ name labels. Their clips and other
+  problems go away, and so do clips other objects have with them. The status line gives the count of
+  refs with a problem before and after (`43 → 37`). The window's border turns pink while it's on.
+  Nothing is written anywhere. Objects resting on a previewed one don't start floating; the floating
+  check is done on the server and doesn't know about the preview.
+- Refs in the list get pink outlines in the view (**outline**). **Select these** selects the ones
   in the scene, and **Copy** gives `Plugin.esp:ID ; base · plugin · place` per line.
 - Kept on disk for each MO2 profile, in `picklist_<profile>.json` in the cache folder. Every change is
   written at once, so the list survives a reload, a scene change, a page refresh and a crash.
   Items are keyed by `Plugin.esp:ID`, so a load order change doesn't break them.
 
-Next (ROADMAP): a preview of the area without the list, and writing the list for the xEdit script that
-copies the refs into the patch and disables them.
+Next (ROADMAP): writing the list for the xEdit script that copies the refs into the patch and disables
+them.
 
 ## Patch effort report
 

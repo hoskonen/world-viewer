@@ -10,17 +10,70 @@ pay off when patching area mods. Each one stands on its own.
 - ~~**Patch effort report.**~~ Done (README, "Patch effort report"). Follow-ups:
   - **One plugin against all the others** in its area, ranked by effort: "what does this new mod
     collide with?" Also for a mod that isn't enabled yet, as `esp conflicts` already allows.
-  - **Buried refs** after the other's terrain (top below the ground), next to floating.
+  - ~~**Buried refs** after the other's terrain~~: done 2026-12-09, the report's "ground changed under
+    the other's objects".
   - **Weights** tuned from real CK sessions: how long a hub, a clip or a navmesh cell actually takes.
   - **Navmesh detail**: whether the two navmeshes overlap in the cell, not only that both exist.
+    The overlay's overlap check (README, "Navmesh") can feed it.
+  - ~~**Clips on the real meshes**~~: done 2026-12-09, in the page (README, "Patch effort report").
   - **Generated-plugin noise**: the shared Tamriel WRLD header always shows up as "patched"; list it
     separately or hide it.
-- **Accept and ignore.** Mark a clip or a ref as checked and fine, kept in a small JSON file per
-  area. Lists shrink as the work goes on, and the file doubles as a record of what was checked.
+- ~~**Accept and ignore.**~~ Done for clips, 2026-12-09 (README, "Marking a clip fine"). Not done:
+  marking a ref (floating, buried) fine, and a list of all marks to review or clear.
+- ~~**Reload when plugins are saved.**~~ Done 2026-12-09 (README). Also follows the profile selected in
+  MO2, or one picked in the page: the user's ER/ClefJ's patch was enabled only in the CK profile, so the
+  viewer (fixed on Ancestries) didn't show what it disables.
 - **Sharable views.** Camera, filters, plugin pair and selection in the URL, so a link reopens the
   exact view, for notes and bug reports.
-- **Export.** Problem and disabled lists as CSV or JSON, and as input for the xEdit script
-  "hoskope - Disable refs into patch".
+- **Export.** Problem and disabled lists as CSV or JSON.
+- **Disable selected, and a disable list** (memo, 2026-12-09). Making refs go away is the main thing an
+  area patch does. Plan, in steps:
+  1. **Disable selected (preview).** In the details panel, "disable" draws the ref as if it were
+     initially disabled. This lasts for the session only, like turning a plugin **off**, and
+     problem counts and clips update. It answers "does the area look right without it?" before any
+     plugin is touched.
+  2. **Pick many, then keep them in a saved list** (the user's idea, 2026-12-09). Done 2026-12-09,
+     with the rectangle (README, "Disable list"). Two separate things,
+     so one slip can't lose a long pick:
+     - **Selection:** short-lived. Shift-click adds to it or removes from it, and shift-drag selects
+       everything in a rectangle (not markers). A plain click or Esc clears it, as now.
+     - **Disable list:** a small window that stays on screen, with "**Add selected (5)**" (and "add"
+       in an object's details). Clearing or losing the selection never touches it. Rows are grouped by
+       plugin, each with a remove button. It has **Undo** for the last add or remove, and "select
+       these" to draw them again. Already-disabled refs and duplicates are skipped with a note.
+     - **Saved on the server**, per profile, like the clip marks (`reviewed.py`). It survives a
+       reload, a scene change, a page refresh and a crash. Refs from other areas stay in it
+       (Plugin:ID), and the list shows which ones aren't in the current scene.
+     - "**Disable all (preview)**" draws the whole list as disabled (step 1), and the list's IDs feed
+       the hand-off (step 4).
+  3. **Warnings before handing off**, per picked ref:
+     - children through an enable parent (they go too, or stay floating);
+     - linked refs (`XLKR`) from other refs;
+     - refs a later plugin already edits (the patch must load after it);
+     - navmesh under the object, which needs a CK pass after (a navmesh cut by a now-disabled
+       object);
+     - refs already disabled, which can be skipped.
+  4. **Hand-off: three paths, from classic to direct.**
+     - **Classic:** copy the IDs (load-order FormIDs for the CK, `Plugin.esp:ID` for xEdit) and set
+       the flag one by one in the CK or xEdit. This works today, one ref at a time.
+     - **Middle ground (do this first):** the viewer writes the ID list and the existing xEdit script
+       `Edit Scripts\hoskope - Disable refs into patch.pas` (in SSEEdit 4.1.5f) does the rest. The
+       script copies each ref's winning record as an override into the patch, then disables it the way
+       ClefJ's and xEdit do: Initially Disabled, enable parent PlayerRef (opposite), Z −30000. Refs
+       already in the patch are just updated. Changes the script needs:
+       - the patch name is fixed in the script: read it from the list's first line, or ask with
+         `InputQuery`, so it works for a new or any existing patch;
+       - read `Plugin.esp:ID` as well as load-order FormIDs. Load-order IDs only match when xEdit has
+         the same load order as the viewer's profile, and light plugins (FE…) aren't supported now;
+       - the list file is `F:\ClaudeTemp\winterhold\disable_ids.txt` today. The viewer would write
+         `F:\ClaudeTemp\world-viewer\disable_ids.txt` (its cache folder, so still read-only towards
+         the game). Each line holds an ID plus a comment (base EditorID, plugin, cell), which the
+         script already ignores.
+       After xEdit saves, auto-reload shows the result, and the patch's Δ lists what it now disables.
+     - **Direct:** the esp toolkit's `patch.py` builds the patch from the list (`Patch.copy()` +
+       flags, Z) into `F:\ClaudeTemp`, for the user to install. Good for a new patch. Extending an
+       existing patch in place is riskier (it may be open in the CK), so leave that to xEdit.
+  The viewer itself stays read-only: it writes only the list, never a plugin.
 - **Hide one object** (H) to look behind it, and a "selection and its neighbours" mode.
 - **Measure.** Distance and height difference between two picked points.
 - **Compare two refs.** Distance, overlap, and which plugin changed which field.
@@ -76,14 +129,14 @@ are still only candidates.
    mesh per unique model, served as binary. Missing or unreadable meshes fall back to the box.
    Problem checks stay on boxes. This step alone makes the view far easier to read.
 4. ~~**Mesh clip check in the browser.**~~ Done; see README "Clips on the real meshes". Grid, not a
-   tree. Not done: the patch effort report still counts box clips (it could take the page's results,
-   or the check could move to the server). Was: The server's box test stays as the first filter, and only
+   tree. The patch effort report re-checks its clips on the meshes in the page (2026-12-09). Was: The server's box test stays as the first filter, and only
    its candidates get the triangle test. It runs in JavaScript, which is much faster than Python for
    this and already has the meshes, so it can check the pairs you're looking at as you look at them.
    Each mesh gets a bounding-volume tree (or a uniform grid), so only triangles in the overlapping
    region are tested. The result is a real penetration depth, or "touching only", and the report
    can use it once computed. The fallback is numpy in Python, added on purpose (TASK.md).
-5. **Floating check against the real underside** instead of a box corner.
+5. ~~**Floating check against the real underside**~~, and **sunk** objects: done 2026-12-09 (README,
+   "Floating and sunk").
 6. **Placeholder bounds stop mattering**: Update.esm's cube OBNDs no longer affect any check.
 7. **Level of detail for large areas** if needed: boxes beyond a distance, meshes near the camera.
 
@@ -98,6 +151,9 @@ for objects far from the camera.
 
 - ~~**Turn a plugin off**~~ and ~~**what a plugin does**~~ (Δ): done, see README. Follow-ups:
   - **Move a plugin** in the load order (before/after another) instead of only turning it off.
+  - **Preview a plugin that isn't active** ("what if I enable this patch"): add an installed but
+    inactive plugin to the scene, with Δ showing what it changes. Came up on 2026-12-08, when the
+    installed "Expanded Ruins - No Dungeon - ClefJ Winterhold" patch wasn't in the profile.
   - **Not-yet-enabled plugins**: see a mod before installing it, by placing the file at a load-order
     position (as `esp conflicts --after` does).
   - **Diff against a group**: what a mod and its patches do together (Δ on several plugins).
@@ -109,12 +165,147 @@ for objects far from the camera.
   together.
 - **Terrain diff.** A heat map of where LAND heights differ between plugins, which catches objects
   left floating or buried after landscape mods.
-- **Navmesh overlay.** NAVM triangles by plugin, since navmesh conflicts are the other classic
-  area-mod problem. Flag navmesh that lies under the terrain (seen in a real case on 2026-12-08: a
-  navmesh probably buried under landscape a later mod raised). Later: how the overlay can help when
-  patching, for example which plugin's navmesh to keep in a cell.
+- ~~**Navmesh overlay.**~~ Done 2026-12-09 (README, "Navmesh"): navmesh by plugin, buried and sunk
+  navmesh, navmesh on top of another. The CK can't show which mod a navmesh comes from, only the
+  loaded result; this is one of the viewer's main uses there. Follow-ups:
+  - **Which plugin's navmesh to keep** in a cell when two mods navmesh it, and what a patch must merge.
+  - **Edge links**: triangles whose edge links point at a navmesh that is gone, sunk or disabled
+    (broken connections between cells and mods).
+  - **Navmesh off/Δ**: show the navmesh of an area as if a plugin were off, like refs.
+  - **Objects on navmesh**: a mod's new object sitting on another mod's navmesh with no cut-out.
 - **LOD and occlusion hints.** Refs that DynDOLOD or Occlusion.esp touch but that are now disabled or
-  moved.
+  moved. Also **LOD ghosts**: a ref with the "visible when distant" flag (REFR 0x8000) that a later
+  mod moves or disables. The distant LOD still shows the old one until LOD is regenerated.
+
+### Ideas reviewed on 2026-12-09
+
+From a discussion on what would help most. Already there: terrain tinted by its `LAND` winner (Show,
+"tint terrain by LAND winner"); deleted refs (Initially disabled, "deleted"); navmesh from different
+mods on top of each other (Navmesh); copying `Plugin:FormID` for xEdit (details panel); and who added
+and edited a ref, with what each changed (details panel). New:
+
+~~**Floating and sunk: blame the terrain.**~~ Done 2026-12-09 (README, "Floating and sunk"). Was: An object usually floats or sinks because *another* mod
+changed the terrain under it. For each floating or sunk ref, compare the ground height under it in
+two cases:
+- with the winning `LAND`;
+- with the `LAND` as the ref's own last positioning plugin saw it: the last copy of that cell's
+  `LAND` up to that plugin in the load order.
+
+If the difference accounts for the gap, the message names the plugin: "Rock from Mod A floats
+40 units because Mod B lowered the terrain here". Use the real mesh underside (stage 2 step 5), not
+the box. Everything needed is already loaded: the per-plugin `LAND` records are in the cell map. This
+also gives the report's "buried refs after the other's terrain" item.
+
+**Terrain and water:**
+- **Seams:** a height step along a cell border where the two cells take their `LAND` from different
+  plugins. Draw the border edge red, with the step in units.
+- **Water height:** cells where plugins disagree on the water level (`CELL` `XCLW`), which leaves
+  floating or missing water. Show both levels and which plugin wins.
+
+**Crash and stability risks (a "crash risk" group in Problems):**
+- **Deleted refs** shown as a problem, not only as a start state, when a later plugin or a script
+  needs them. That means refs other refs point at: enable parent, linked ref, teleport.
+- **Deleted navmesh** from a mod (the `NAVM` with the deleted flag), a classic crash. It belongs with
+  the navmesh overlay.
+- **Missing meshes:** the model is in no archive and no loose file. The view already falls back to
+  the box; draw it as a red wireframe and list it. It costs nothing extra, since models are resolved
+  anyway.
+
+**Data checks (cheap, from data already loaded):**
+- **Duplicates:** the same base object placed twice at almost the same place, rotation and scale
+  (within a few units), causing z-fighting. Usually two mods adding the same thing.
+- **Wrong cell:** a ref stored in one exterior cell but positioned in another. It loads and unloads
+  with the wrong cell. Leave out persistent refs, which live in the worldspace's persistent cell.
+- **Odd transforms:** scale above 10 or below 0.01, or a position or rotation that isn't a number.
+- **Lights:** each light's radius as a sphere, and hotspots where more than 4 shadow-casting lights
+  overlap, which flickers in game.
+
+**Navmesh follow-ups (with those above):**
+- **Doors:** a door's teleport marker that lies off the navmesh, or a door link (`XTEL`) to a
+  missing or disabled door.
+- Objects that another mod added sitting on a navmesh with no cut-out (already listed as "Objects
+  on navmesh").
+
+**Workflow:**
+- **Values side by side:** the details panel's plugin chain as an xEdit-style table, one column per
+  plugin and one row per field, with the winning value and lost changes marked.
+- **Load-order slider:** scrub through the load order and watch the area build up plugin by plugin.
+  This generalises "off" and Δ, and shows where things go wrong.
+- **Conflict heat map:** a top-down view of each cell, coloured by how many refs, clips and terrain
+  or navmesh conflicts it has, to choose where to look first in a big area. Goes with "Large areas"
+  and the terrain diff.
+- **Export many IDs to xEdit:** see "Disable selected, and a disable list".
+
+### Notes from the user, 2026-12-09 (to look into later)
+
+- ~~**Back to where I was.**~~ Done 2026-12-09, with the user's layout idea: details in a card at the
+  left of the view, lists on the right staying open, list sections folded (README, "Layout"). Was:
+  Clicking an object in a list flies the camera to it. Add a **Back** button
+  (and a key, e.g. Backspace) that returns to the previous camera position, target and selection,
+  as a short history stack, like a browser's back button. Useful when working down a problem list.
+- **CK-like shapes for important non-mesh objects.** NPCs, markers (idle, xmarker, heading, map) and
+  lights could be drawn the way the CK draws them, so they're recognised at a glance:
+  - ~~markers~~: done 2026-12-09 from the user's CK photos (README, "Markers as the CK draws them"):
+    the CK's own marker meshes from the archives, in CK colours;
+  - lights: a bulb symbol plus the radius sphere (see "Lights" above);
+  - NPCs: the current figures are kept; the user finds them close enough to the CK's.
+
+  The user can take photos of how the CK shows them.
+- ~~**Not all clips are equal.**~~ Done 2026-12-09 (README, "Severity"). Tune the table from real
+  cases as they come up. Was: An idle marker touching a firepit isn't the same level of problem as
+  two buildings inside each other. Give each problem a **severity** from what is involved, and sort
+  and filter by it. A first cut, to tune from real cases:
+  - **high:** architecture and big statics (houses, walls, cliffs, roads), and anything that blocks a
+    path or door;
+  - **medium:** furniture and clutter that shows (tables, barrels, firepits);
+  - **low:** markers and furniture markers, effects, small clutter, rocks and trees into each other.
+
+  Also by depth relative to size (10 units into a cup is a lot; into a castle wall it's nothing).
+  The patch report's score should count by severity too.
+- **Floating: too many false alarms.** The user, 2026-12-09: at Winterhold most "floating" items are
+  not problems. Example: ClefJ's `NorRmShaftBeam01sn_light` 100437B6, a beam laid along a wall top,
+  "floats 2238" (medium). The check measures only to the terrain, so anything resting on another
+  object (walls, rocks, platforms, beams on posts) looks like it floats. To look into later: count
+  support from other meshes below (the clip check's mesh data), skip pieces whose base is meant to
+  hang (beams, banners, lanterns), or only report floating for things that sat on the ground before a
+  terrain change (that part is the ground check, which is right more often).
+- **Rethink the UX.** The page grew by adding checkboxes to the side panel. The main jobs should be up
+  front, not under "Show":
+  1. what's wrong here (problems by severity, with ground and navmesh);
+  2. what a mod does (Δ, off, which plugin wins);
+  3. two mods together (the patch report);
+  4. fixing (pick, disable list, xEdit hand-off).
+
+  Possibly a top bar with these modes, each with its own small panel. View settings (shapes, opacity,
+  colour key, grid) can move to a collapsible "View" section. Decide after the severity work, since
+  it changes what the problems view shows.
+
+### Next (agreed 2026-12-09: start with 1)
+
+1. ~~**Floating and sunk, blaming the terrain**, on the real mesh underside.~~ Done 2026-12-09.
+   Follow-ups: draw the old and new ground under a selected object (a ghost of the plugin's terrain),
+   and mark the object fine like a clip.
+2. **Crash risk and data checks:**
+   - missing meshes, deleted refs that something needs, deleted navmesh;
+   - duplicates, wrong cell, odd transforms.
+
+   All cheap and in one pass.
+3. **Pick many and the disable list**, with the xEdit script changes.
+
+### Done on 2026-12-09 (the order agreed on 2026-12-08)
+
+1. ~~Auto-reload when a plugin changes.~~
+2. ~~"Reviewed / intended" list for clips.~~
+3. ~~Patch effort report on mesh clips.~~
+4. ~~Navmesh overlay, with buried-navmesh detection.~~
+
+### Following the CK (idea)
+
+The CK has no API, so the viewer can't follow what it has loaded. Ways around it, roughly by effort:
+- The viewer already gives a ref's IDs and coordinates to copy into the CK.
+- Watching saved plugins (auto-reload, above) covers "I changed something, show me".
+- A CK plugin DLL (like the community CK fixes) could write the current cell or selection to a file
+  for the viewer to follow. That's a C++ project of its own; only worth it if the rest proves out.
 
 ## 4. Scope
 

@@ -117,8 +117,10 @@ class Terrain:
             yield (p.name, t.decode(), lo, lb, co, cb, wo, wb, gx, gy, start - 24)
 
     # ---- queries ------------------------------------------------------------
-    def cells(self, world, x0, y0, x1, y1, skip=frozenset()):
-        """Winning LAND per exterior cell overlapping the rectangle: list of dicts with heights and editors."""
+    def cells(self, world, x0, y0, x1, y1, skip=frozenset(), versions=None):
+        """Winning LAND per exterior cell overlapping the rectangle: list of dicts with heights and editors.
+        versions: a dict to fill with every plugin's copy per cell, {(gx, gy): [(plugin, off), ...]} in
+        load order (for GroundAsOf)."""
         ix = self.ix
         g0x, g0y = int(math.floor(x0 / CELL_SIZE)), int(math.floor(y0 / CELL_SIZE))
         g1x, g1y = int(math.floor(x1 / CELL_SIZE)), int(math.floor(y1 / CELL_SIZE))
@@ -134,6 +136,8 @@ class Terrain:
         out = []
         for (gx, gy), vers in sorted(by_cell.items()):
             vers.sort(key=lambda v: v["plugin"].pos)
+            if versions is not None:
+                versions[(gx, gy)] = [(v["plugin"], v["off"]) for v in vers]
             win = vers[-1]
             h = self.heights(win["plugin"], win["off"])
             if h is None:
@@ -189,6 +193,17 @@ def decode_vhgt(d):
     return out
 
 
+def bilinear(h, gx, gy, x, y):
+    """Height at (x, y) in cell (gx, gy) from its 33x33 heights."""
+    fx = (x - gx * CELL_SIZE) / STEP
+    fy = (y - gy * CELL_SIZE) / STEP
+    c0, r0 = min(int(fx), GRID - 2), min(int(fy), GRID - 2)
+    tx, ty = fx - c0, fy - r0
+    h00, h10 = h[r0 * GRID + c0], h[r0 * GRID + c0 + 1]
+    h01, h11 = h[(r0 + 1) * GRID + c0], h[(r0 + 1) * GRID + c0 + 1]
+    return (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty
+
+
 class HeightField:
     """Bilinear terrain height lookup over a scene's cells."""
 
@@ -198,15 +213,55 @@ class HeightField:
     def at(self, x, y):
         gx, gy = int(math.floor(x / CELL_SIZE)), int(math.floor(y / CELL_SIZE))
         h = self.cells.get((gx, gy))
-        if h is None:
+        return None if h is None else bilinear(h, gx, gy, x, y)
+
+
+class GroundAsOf:
+    """The terrain as a plugin saw it: per cell, the last LAND copy at or before a load-order position.
+
+    versions: from Terrain.cells(..., versions=...)."""
+
+    def __init__(self, terrain, versions):
+        self.terrain, self.versions = terrain, versions
+
+    def version(self, gx, gy, pos=None):
+        """(plugin, off) of the copy in effect for a plugin at load-order position pos (None: the winner)."""
+        vers = self.versions.get((gx, gy))
+        if not vers:
             return None
-        fx = (x - gx * CELL_SIZE) / STEP
-        fy = (y - gy * CELL_SIZE) / STEP
-        c0, r0 = min(int(fx), GRID - 2), min(int(fy), GRID - 2)
-        tx, ty = fx - c0, fy - r0
-        h00, h10 = h[r0 * GRID + c0], h[r0 * GRID + c0 + 1]
-        h01, h11 = h[(r0 + 1) * GRID + c0], h[(r0 + 1) * GRID + c0 + 1]
-        return (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty
+        if pos is None:
+            return vers[-1]
+        seen = [v for v in vers if v[0].pos <= pos]
+        return seen[-1] if seen else None
+
+    def changed_after(self, gx, gy, pos):
+        """Whether a plugin after pos changes this cell's LAND (the winner differs from what pos saw)."""
+        vers = self.versions.get((gx, gy))
+        return bool(vers) and vers[-1][0].pos > pos
+
+    def at(self, x, y, pos=None):
+        gx, gy = int(math.floor(x / CELL_SIZE)), int(math.floor(y / CELL_SIZE))
+        v = self.version(gx, gy, pos)
+        if v is None:
+            return None
+        h = self.terrain.heights(*v)
+        return None if h is None else bilinear(h, gx, gy, x, y)
+
+    def chain(self, x, y, pos):
+        """[(plugin, height)] at (x, y): the copy pos saw, then every later copy in load order."""
+        gx, gy = int(math.floor(x / CELL_SIZE)), int(math.floor(y / CELL_SIZE))
+        seen, later = None, []
+        for v in self.versions.get((gx, gy), ()):
+            if v[0].pos <= pos:
+                seen = v
+            else:
+                later.append(v)
+        out = []
+        for plugin, off in ([seen] if seen else []) + later:
+            h = self.terrain.heights(plugin, off)
+            if h is not None:
+                out.append((plugin, bilinear(h, gx, gy, x, y)))
+        return out
 
 
 def is_vanilla(plugin):

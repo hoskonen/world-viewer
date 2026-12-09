@@ -4,14 +4,19 @@ Everything is read from the winning copy of each ref, so a ref moved or disabled
 shown as the game will load it.
 """
 import math
+import os
+import re
 import struct
 import time
 
 from . import geom
-from .env import (PLAYER, TAMRIEL, VANILLA_LAST_POS, Index, NotFound, espfile, esp_cli, generated, placed)
+from .env import (PLAYER, TAMRIEL, VANILLA_LAST_POS, Index, NotFound, config, espfile, esp_cli, generated, placed)
 from .assets import norm as norm_mesh
 from .meshes import Meshes
-from .terrain import CELL_SIZE, HeightField, Terrain
+from . import navmesh
+from .terrain import CELL_SIZE, GroundAsOf, HeightField, Terrain
+from . import ground as groundcheck
+from . import severity
 
 # Base types drawn as solid objects; everything else with bounds is still drawn but counted as "other".
 SOLID = {"STAT", "MSTT", "SCOL", "TREE", "FURN", "CONT", "DOOR", "ACTI", "MISC", "FLOR", "WEAP", "ARMO",
@@ -19,6 +24,24 @@ SOLID = {"STAT", "MSTT", "SCOL", "TREE", "FURN", "CONT", "DOOR", "ACTI", "MISC",
 # EditorID fragments of bases that are effects or volumes rather than objects (clip.py's list)
 FX_WORDS = ("fx", "loadscreen", "blackplane", "collision", "trigger", "dust", "mist", "fog", "water", "cloud", "smoke")
 MARKER_WORDS = ("marker",)
+# the CK draws these base types with a marker mesh when they have no model of their own
+EDITOR_MODELS = {"IDLM": "meshes\\marker_idle.nif", "LIGH": "meshes\\marker_light.nif",
+                 "SOUN": "meshes\\marker_sound.nif"}
+# Bases that are markers whatever their EditorID says: idle and sound markers, and anything whose model is
+# one of the CK's marker meshes (Civil War spawn and missile markers, dragon perches, impact markers)
+MARKER_TYPES = ("IDLM", "SOUN")
+MARKER_MODEL_DIRS = ("\\markers\\", "\\dragonfurniture\\")
+
+
+def is_marker_model(m):
+    r"""A model the CK draws as a marker: meshes\markers\..., meshes\marker*.nif, dragon perches."""
+    low = m.lower()
+    return any(d in low for d in MARKER_MODEL_DIRS) or low.rsplit("\\", 1)[-1].startswith("marker")
+
+
+# Plants: trees, shrubs, flowers, grass mounds. Shown apart from rocks and drifts ("trees, grass")
+PLANT_TYPES = ("TREE", "FLOR")
+PLANT_WORDS = ("tree", "shrub", "bush", "fern", "plant", "grass", "flower", "thicket", "ivy", "vine", "moss", "mushroom")
 # Natural pieces: their boxes are much bigger than their shapes, so their clips are mostly noise.
 NATURAL_WORDS = ("rock", "cliff", "boulder", "drift", "mountain", "glacier", "iceberg", "shrub", "bush", "fern", "plant")
 CLIP_MIN_DEPTH = 8.0       # game units; shallower overlaps are normal contact
@@ -35,30 +58,139 @@ def is_cube(b):
     return min(ext) > 64 and max(ext) - min(ext) <= max(4, max(ext) * 0.01)
 
 
+def _mo2_ini():
+    """MO2's ModOrganizer.ini for this MO2 base folder: a portable one in the base folder, or the
+    instance in %LOCALAPPDATA%\\ModOrganizer whose base_directory is it. None if not found."""
+    base = os.path.normcase(os.path.normpath(config.MO2_BASE))
+    portable = os.path.join(config.MO2_BASE, "ModOrganizer.ini")
+    if os.path.isfile(portable):
+        return portable
+    root = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ModOrganizer")
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    for name in names:
+        ini = os.path.join(root, name, "ModOrganizer.ini")
+        try:
+            with open(ini, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"^base_directory=(.*)$", text, re.M)
+        if m and os.path.normcase(os.path.normpath(m.group(1).strip())) == base:
+            return ini
+    return None
+
+
+def mo2_selected_profile(ini):
+    """The profile MO2 has selected (it writes it on switching), or None."""
+    try:
+        with open(ini, encoding="utf-8", errors="replace") as f:
+            m = re.search(r"^selected_profile=(?:@ByteArray\((.*)\)|(.*))$", f.read(), re.M)
+    except (OSError, TypeError):
+        return None
+    name = m and (m.group(1) or m.group(2) or "").strip()
+    return name if name and name in mo2_profiles() else None
+
+
+def mo2_profiles():
+    pdir = os.path.join(config.MO2_BASE, "profiles")
+    try:
+        return sorted(n for n in os.listdir(pdir) if os.path.isfile(os.path.join(pdir, n, "plugins.txt")))
+    except OSError:
+        return []
+
+
 class World:
-    """Long-lived state for the server: the index, caches of base objects and terrain."""
+    """Long-lived state for the server: the index, caches of base objects and terrain.
+
+    profile: a fixed MO2 profile, or None to follow the profile selected in MO2 (falling back to the
+    esp toolkit's default when MO2's choice can't be read)."""
 
     def __init__(self, cache_dir, profile=None, log=print):
         self.cache_dir, self.log = cache_dir, log
-        self.profile = profile
+        self.follow = profile is None
+        self.mo2_ini = _mo2_ini()
+        self.profile = profile or self._mo2_profile() or None
         self._reloads = 0
         self.reload()
 
-    def reload(self):
+    def _mo2_profile(self):
+        return mo2_selected_profile(self.mo2_ini) if self.mo2_ini else None
+
+    def set_profile(self, profile=None, follow=False):
+        """Switch to a profile (follow=False) or back to following MO2's selection, and reload."""
+        if follow:
+            self.follow, profile = True, self._mo2_profile() or config.MO2_PROFILE
+        else:
+            if profile not in mo2_profiles():
+                raise NotFound(f"no MO2 profile {profile!r}")
+            self.follow = False
+        self.profile = profile
+        self.reload()
+
+    def profiles(self):
+        return dict(profiles=mo2_profiles(), current=self.ix.profile, follow=self.follow, mo2=self._mo2_profile())
+
+    def reload(self, auto=False):
+        """Read the load order again; only changed plugins are re-read. auto: after a plugin was
+        saved (see changes()); the mods' file list is kept unless the profile itself changed."""
         t0 = time.time()
         self._reloads += 1
+        keep_meshes = None
+        if auto and getattr(self, "_meshes", None) and not self.changes(settle=0)["profile"]:
+            keep_meshes = self._meshes
+        if auto and self.follow:
+            sel = self._mo2_profile()
+            if sel and sel != self.ix.profile:
+                self.log(f"MO2 switched to profile {sel}")
+                self.profile, keep_meshes = sel, None
         self.ix = Index(self.profile)
         placed.ensure(self.ix)
         self.terrain = Terrain(self.ix, self.cache_dir)
         self.terrain.ensure(self.log)
+        self._stamps = self._file_stamps()
         self._bases = {}
         self._models = {}
-        self._meshes = None
+        self._meshes = keep_meshes
+        self._points = None   # mesh sample points for the ground check, per model
+        if keep_meshes:
+            keep_meshes.ix = self.ix
         self._scales = {}
         self._gen = generated()
         self.off = frozenset()   # plugins left out of the load order for the current request
         self._states = {}
         self.log(f"load order ready: {len(self.ix.plugins)} plugins ({time.time() - t0:.1f}s)")
+
+    # ---- watching for saves -------------------------------------------------------
+    PROFILE_FILES = ("plugins.txt", "loadorder.txt", "modlist.txt")
+
+    def _file_stamps(self):
+        """(size, mtime) of the profile's load order files and of every active plugin."""
+        out = {}
+        pdir = config.profile_dir(self.ix.profile)
+        paths = [("profile:" + n, os.path.join(pdir, n)) for n in self.PROFILE_FILES]
+        paths += [(p.display, p.path) for p in self.ix.plugins.values()]
+        for k, path in paths:
+            try:
+                st = os.stat(path)
+                out[k] = (st.st_size, st.st_mtime)
+            except OSError:
+                out[k] = None
+        return out
+
+    def changes(self, settle=2.0):
+        """What changed on disk since the load order was read: plugin names, whether the profile's
+        files changed, and whether a change is younger than `settle` seconds (still being written)."""
+        now = time.time()
+        cur = self._file_stamps()
+        changed = [k for k, v in cur.items() if self._stamps.get(k) != v]
+        settling = any(cur[k] and now - cur[k][1] < settle for k in changed)
+        sel = self._mo2_profile() if self.follow else None
+        switch = sel if sel and sel != self.ix.profile else None
+        return dict(plugins=sorted(k for k in changed if not k.startswith("profile:")),
+                    profile=any(k.startswith("profile:") for k in changed), settling=settling, switch=switch)
 
     # ---- names -------------------------------------------------------------
     def key_str(self, key):
@@ -158,19 +290,31 @@ class World:
 
     def model(self, key):
         """Model path of a base object's winning copy (normalised, 'meshes\\...'), or None."""
+        return self._model(key)[0]
+
+    def model_setter(self, key):
+        """The plugin that gave the base object its current model (the first of the copies at the end of
+        its chain that all have it), or None."""
+        return self._model(key)[1]
+
+    def _model(self, key):
         if not key or not key[0]:
-            return None
+            return None, None
         ck = (key, self.off & self._base_editors(key))
         if ck not in self._models:
-            m = None
+            m = setter = None
             vers = [v for v in self.ix.versions(key) if v["plugin"].name not in self.off]
-            if vers:
-                subs = dict(espfile.subrecords(self.ix.body(vers[-1])))
+            for v in vers:
+                subs = dict(espfile.subrecords(self.ix.body(v)))
                 # armour: MODL is the armature, the ground model is MOD2 (male) or MOD4 (female)
-                d = subs.get("MOD2") or subs.get("MOD4") if vers[-1]["type"] == "ARMO" else subs.get("MODL")
-                if d and d.strip(b"\0"):
-                    m = norm_mesh(d.split(b"\0")[0].decode("cp1252", "replace"))
-            self._models[ck] = m
+                d = subs.get("MOD2") or subs.get("MOD4") if v["type"] == "ARMO" else subs.get("MODL")
+                mv = norm_mesh(d.split(b"\0")[0].decode("cp1252", "replace")) if d and d.strip(b"\0") else None
+                if mv != m or setter is None:
+                    m, setter = mv, v["plugin"].name
+            if not m and vers and vers[-1]["type"] in EDITOR_MODELS:
+                self._models[ck] = (EDITOR_MODELS[vers[-1]["type"]], None)   # what the CK draws for it
+            else:
+                self._models[ck] = (m, setter if m else None)
         return self._models[ck]
 
     @property
@@ -408,6 +552,7 @@ class World:
             return pidx[name]
 
         refs, boxes = [], {}
+        geo = {}   # key -> (position, scale, model, plugin that last positioned it)
         models, midx = [], {}
         for _, w in hits:
             key = (w["owner"], w["obj"])
@@ -427,6 +572,11 @@ class World:
             m = self.model((w["base_owner"], w["base_obj"])) if w["base_owner"] else None
             if not m and btype == "ACTI" and kind == "object":
                 kind = "fx"   # an activator without a model is a trigger volume
+            # a marker by its type or its marker mesh; it keeps the floating and ground checks it had as
+            # an object (a spawn point in the air drops its NPCs) but no longer counts in clips
+            marker_mesh = kind == "object" and (btype in MARKER_TYPES or (m and is_marker_model(m)))
+            if marker_mesh:
+                kind = "marker"
             s = self.scale(w)
             pos = (w["x"], w["y"], w["z"])
             r = dict(k=ix.label(key), id=ix.loid(key), t=w["type"], bt=btype, b=bedid, kind=kind,
@@ -440,23 +590,36 @@ class World:
                     midx[m] = len(models)
                     models.append(m)
                 r["m"] = midx[m]
-            if btype in ("TREE", "FLOR") or any(x in bedid.lower() for x in NATURAL_WORDS):
+            if marker_mesh:
+                r["mk"] = True
+            if btype in PLANT_TYPES or any(x in bedid.lower() for x in PLANT_WORDS):
+                r["nat"] = r["plant"] = True
+            elif any(x in bedid.lower() for x in NATURAL_WORDS):
                 r["nat"] = True
+            r["cls"] = severity.classify(btype, bedid, kind, r.get("nat"), box.half)
             if state not in ("enabled",) and cause != key:
                 r["cause"] = ix.label(cause)
             if movers:
                 r["moved"] = [pi(m) for m in movers]
+            # who saw the ground: the last plugin that moved it, placed it, or gave its base a new model
+            seen = next((p for p in reversed(movers) if p not in self._gen), vers[0]["plugin"])
+            setter = self.model_setter((w["base_owner"], w["base_obj"])) if w["base_owner"] else None
+            if setter and setter not in self._gen and ix.plugins[setter].pos > ix.plugins[seen].pos:
+                seen = setter
+            geo[r["k"]] = (pos, s, m, seen)
             refs.append(r)
             boxes[r["k"]] = (box, r, vers, real)
 
         # terrain for the cells under the area (worldspaces only), one cell of margin
-        cells = []
+        cells, land_versions = [], {}
         if space[0] == "world":
             m = radius + CELL_SIZE / 2
-            cells = self.terrain.cells(space[1], cx - m, cy - m, cx + m, cy + m, skip=self.off)
+            cells = self.terrain.cells(space[1], cx - m, cy - m, cx + m, cy + m, skip=self.off, versions=land_versions)
         hf = HeightField(cells)
+        ground = GroundAsOf(self.terrain, land_versions)
 
-        self._problems(refs, boxes, hf)
+        self._problems(refs, boxes, hf, ground, geo, pi)
+        navs = self._navmeshes(space, cx, cy, radius, hf, pi)
 
         for c in cells:
             c["winner"] = pi(c["winner"])
@@ -472,16 +635,55 @@ class World:
         return dict(title=title, space=dict(kind=space[0], label=ix.label(space[1]),
                                             edid=(sw["edid"] if sw else "") or "", type=sw["type"] if sw else ""),
                     center=[cx, cy], radius=radius, origin=[round(cx), round(cy), round(oz)], focus=focus,
-                    plugins=plugins, refs=refs, cells=cells, models=models, profile=ix.profile,
+                    plugins=plugins, refs=refs, cells=cells, models=models, navmeshes=navs, profile=ix.profile,
                     seconds=round(time.time() - t0, 2))
 
-    def _problems(self, refs, boxes, hf):
-        """Clipping between plugins, floating objects, refs moved by more than one plugin."""
+    def _navmeshes(self, space, cx, cy, radius, hf, pi):
+        """The winning copy of each navmesh in the area's cells (or the interior cell), with who added and
+        edited it, and the buried / overlap checks (see navmesh.py)."""
+        ix = self.ix
+        if space[0] == "world":
+            m = radius + CELL_SIZE / 2
+            g0x, g1x = int(math.floor((cx - m) / CELL_SIZE)), int(math.floor((cx + m) / CELL_SIZE))
+            g0y, g1y = int(math.floor((cy - m) / CELL_SIZE)), int(math.floor((cy + m) / CELL_SIZE))
+            rows = self.terrain.db.execute(
+                "SELECT DISTINCT rec_owner, rec_obj, gx, gy FROM cellrec WHERE type='NAVM' AND world_owner=? "
+                "AND world_obj=? AND gx BETWEEN ? AND ? AND gy BETWEEN ? AND ?", (*space[1], g0x, g1x, g0y, g1y)).fetchall()
+        else:
+            rows = self.terrain.db.execute(
+                "SELECT DISTINCT rec_owner, rec_obj, gx, gy FROM cellrec WHERE type='NAVM' AND cell_owner=? AND cell_obj=?",
+                space[1]).fetchall()
+        out, seen = [], set()
+        for ro, rb, gx, gy in rows:
+            key = (ro, rb)
+            if key in seen:
+                continue
+            seen.add(key)
+            vers = [v for v in ix.versions(key) if v["plugin"].name not in self.off]
+            if not vers or vers[-1]["flags"] & 0x20:
+                continue   # all copies left out, or deleted
+            w = vers[-1]
+            d = dict(espfile.subrecords(ix.body(w))).get("NVNM")
+            parsed = navmesh.parse(d) if d else None
+            if not parsed or not parsed[1]:
+                continue
+            verts, tris = parsed
+            real = [v["plugin"].name for v in vers if v["plugin"].name not in self._gen]
+            out.append(dict(k=ix.label(key), id=ix.loid(key), cell=[gx, gy] if gx is not None else None,
+                            p=pi(vers[0]["plugin"].name), w=pi(w["plugin"].name), lr=pi(real[-1] if real else w["plugin"].name),
+                            eds=[pi(v["plugin"].name) for v in vers[1:]],
+                            v=[round(x, 1) for x in verts], t=[i for a, b, c, _ in tris for i in (a, b, c)]))
+        navmesh.check(out, hf.at if space[0] == "world" else (lambda x, y: None))
+        return out
+
+    def _problems(self, refs, boxes, hf, ground=None, geo=None, pi=None):
+        """Clipping between plugins, floating and sunk objects (with the plugin whose terrain did it),
+        refs moved by more than one plugin."""
         ix = self.ix
         grid = geom.Grid()
         live = []
         for k, (box, r, vers, real) in boxes.items():
-            if r["st"] != "enabled" or r["kind"] not in ("object", "actor"):
+            if r["st"] != "enabled" or (r["kind"] not in ("object", "actor") and not r.get("mk")):
                 continue
             if vers[0]["plugin"] in self._gen:
                 continue   # DynDOLOD's glow-window copies and the like duplicate other refs on purpose
@@ -506,15 +708,34 @@ class World:
                 if d >= CLIP_MIN_DEPTH:
                     r.setdefault("clip", []).append([k2, round(d)])
                     r2.setdefault("clip", []).append([k, round(d)])
-        # floating: bottom above the highest terrain under the footprint, and nothing under it
+        # floating: the whole object above the ground and nothing under it; lifted or sunk: the ground
+        # under it changed after the plugin that placed it there (see ground.py). Measured on the mesh
+        # when there is one, on the box otherwise.
+        if geo and (self._points is None or self._points.meshes is not self.meshes):
+            self._points = groundcheck.Points(self.meshes)
+        points = self._points if geo else None
         for k in live:
             box, r, vers, real = boxes[k]
-            if r["kind"] != "object":
+            if r["kind"] != "object" and not r.get("mk"):
                 continue
             hs = [hf.at(x, y) for x, y in box.footprint()]
             if any(h is None for h in hs):
                 continue
+            pos, scale, model, seen = geo[k] if geo else (None, 1, None, None)
+            seen_pos = self.ix.plugins[seen].pos if seen else None
+            changed = ground is not None and seen and groundcheck.terrain_changed(ground, box, seen_pos)
+            if box.bottom - max(hs) < 0 and not changed:
+                continue   # the box reaches below the ground somewhere: can't float as a whole
+            local = points.local(model, full=bool(changed)) if (points and model) else None
             gap = box.bottom - max(hs)
+            if ground is not None and seen:
+                pts = groundcheck.world_points(local, pos, box.rot, scale) if local else groundcheck.box_points(box)
+                res = groundcheck.measure(pts, ground, seen_pos, natural=bool(r.get("nat")), changed=bool(changed))
+                if local and res["clear"] is not None:
+                    gap = res["clear"]
+                if changed and (res["lift"] or res["sink"]):
+                    r["ground"] = dict(lift=res["lift"], sink=res["sink"], seen=pi(seen),
+                                       by=[[pi(p.name), round(d)] for p, d in res["by"]])
             if gap < FLOAT_MIN_GAP:
                 continue
             # a probe slab just under the box: anything there supports it

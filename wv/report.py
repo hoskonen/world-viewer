@@ -16,6 +16,7 @@ import time
 
 from .env import esp_cli, espfile, placed
 from .terrain import CELL_SIZE
+from . import severity
 
 MOVE_EPS = 0.5
 # subrecords of placed refs, in words
@@ -72,7 +73,7 @@ class Report:
         out = dict(a=self._pinfo(self.a), b=self._pinfo(self.b))
         out["shared"] = self._shared()
         out["patches"] = self._patches(out["shared"])
-        out["areas"], out["clips"], out["floating"] = self._areas()
+        out["areas"], out["clips"], out["floating"], out["ground"] = self._areas()
         out["touching"] = self._touching()
         out["terrain"] = self._terrain()
         out["navmesh"] = self._navmesh()
@@ -248,7 +249,7 @@ class Report:
                             seen.add(n)
                             todo.append(n)
             clusters.append(group)
-        areas, clips, floats = [], [], []
+        areas, clips, floats, ground = [], [], [], []
         seen_pairs = set()
         a, b = self.a.name, self.b.name
         for group in sorted(clusters, key=len, reverse=True):
@@ -279,9 +280,23 @@ class Report:
                     nat = bool(r.get("nat") or o.get("nat"))
                     n_nat += nat
                     n_clip += not nat
-                    clips.append(dict(depth=dep, natural=nat,
-                                      a=dict(k=first["k"], id=first["id"], base=first["b"] or first["bt"], pos=first["pos"]),
-                                      b=dict(k=second["k"], id=second["id"], base=second["b"] or second["bt"], pos=second["pos"])))
+                    # model and placement, so the page can check the pair on the real meshes
+                    side = lambda x: dict(k=x["k"], id=x["id"], base=x["b"] or x["bt"], pos=x["pos"],
+                                          m=s["models"][x["m"]] if "m" in x else None, r=x["r"], s=x["s"],
+                                          cls=x["cls"], size=round(severity.size(x["h"]), 1), door=x["bt"] == "DOOR")
+                    sa, sb = side(first), side(second)
+                    sev = severity.clip(sa["cls"], sb["cls"], dep, sa["size"], sb["size"], sa["door"] or sb["door"])
+                    clips.append(dict(depth=dep, natural=nat, sev=sev, a=sa, b=sb))
+                # one plugin's object left hanging or buried by the other's terrain
+                g = r.get("ground")
+                if g and g["seen"] in (ia, ib):
+                    other = ib if g["seen"] == ia else ia
+                    by = [d for i, d in g["by"] if i == other]
+                    if by:
+                        ground.append(dict(k=r["k"], id=r["id"], base=r["b"] or r["bt"], pos=r["pos"],
+                                           natural=bool(r.get("nat")), lift=g["lift"], sink=g["sink"],
+                                           sev=severity.ground(r["cls"], max(g["lift"], g["sink"])),
+                                           plugin=pl[g["seen"]]["display"], by=pl[other]["display"], change=by[-1]))
                 if r.get("float") and r["lr"] in (ia, ib):
                     floats.append(dict(k=r["k"], id=r["id"], base=r["b"] or r["bt"], gap=r["float"], pos=r["pos"],
                                        plugin=pl[r["lr"]]["display"]))
@@ -289,16 +304,18 @@ class Report:
                               at=f"{round(cx)},{round(cy)}", radius=round(radius),
                               refs_a=sum(r["lr"] == ia for r in s["refs"]), refs_b=sum(r["lr"] == ib for r in s["refs"]),
                               clips=n_clip, clips_natural=n_nat))
-        clips.sort(key=lambda c: (c["natural"], -c["depth"]))
+        clips.sort(key=lambda c: (c["natural"], -c["sev"], -c["depth"]))
         floats.sort(key=lambda f: -f["gap"])
-        return areas, clips, floats
+        ground.sort(key=lambda g: (-g["sev"], -max(g["lift"], g["sink"])))
+        return areas, clips, floats, ground
 
     @staticmethod
     def clip_groups(clips, hub_min=None):
         """Big objects whose box overlaps many of the other plugin's objects (a platform, a castle wall) are
-        one thing to check, not dozens. Returns (hubs, other pairs), natural pieces left out."""
+        one thing to check, not dozens. Returns (hubs, other pairs). Natural pieces and low-severity clips
+        (markers, small clutter barely touching) are left out: they are listed, not scored."""
         hub_min = hub_min or HUB_MIN
-        real = [c for c in clips if not c["natural"]]
+        real = [c for c in clips if not c["natural"] and c.get("sev", severity.MEDIUM) >= severity.MEDIUM]
         partners = collections.Counter()
         info = {}
         for c in real:
@@ -362,19 +379,25 @@ class Report:
         # rough weights: a conflicting record or clip is one decision; a reshaped cell or a navmesh
         # overlap is CK work on a whole cell
         open_items = [
-            dict(what="records both edit where one's changes are lost", n=len(conflicts), weight=1),
-            dict(what="refs one disables/deletes/parks that the other edits", n=len(disables), weight=1),
-            dict(what="big objects overlapping many of the other's (one check each)", n=len(hubs), weight=1),
-            dict(what="other clip candidates between their objects (not rocks/trees)", n=len(rest), weight=1),
-            dict(what="cells whose terrain heights both change", n=len(land_h), weight=3),
-            dict(what="cells where both have navmesh", n=len(nav), weight=4),
+            dict(key="conflicts", what="records both edit where one's changes are lost", n=len(conflicts), weight=1),
+            dict(key="disables", what="refs one disables/deletes/parks that the other edits", n=len(disables), weight=1),
+            dict(key="hubs", what="big objects overlapping many of the other's (one check each)", n=len(hubs), weight=1),
+            dict(key="clips", what="other clip candidates between their objects (medium and high; not rocks/trees)",
+                 n=len(rest), weight=1),
+            dict(key="ground", what="objects one's terrain change leaves hanging or buried (medium and high)",
+                 n=sum(g["sev"] >= severity.MEDIUM for g in r["ground"]), weight=1),
+            dict(key="terrain", what="cells whose terrain heights both change", n=len(land_h), weight=3),
+            dict(key="navmesh", what="cells where both have navmesh", n=len(nav), weight=4),
         ]
         score = sum(i["n"] * i["weight"] for i in open_items)
         size = next(name for limit, name in SIZES if score < limit)
-        return dict(score=score, size=size, items=open_items,
+        return dict(score=score, size=size, items=open_items, sizes=SIZES, hub_min=HUB_MIN,
                     shared=len(r["shared"]), patched=sum(s["status"] == "patched" for s in r["shared"]),
                     fine=sum(s["status"] == "fine" for s in r["shared"]),
-                    clips_natural=sum(c["natural"] for c in r["clips"]), floating=len(r["floating"]),
+                    clips_natural=sum(c["natural"] for c in r["clips"]),
+                    clips_low=sum(not c["natural"] and c["sev"] < severity.MEDIUM for c in r["clips"]),
+                    clips_high=sum(not c["natural"] and c["sev"] == severity.HIGH for c in r["clips"]),
+                    floating=len(r["floating"]),
                     areas=len(r["areas"]), patches=len(r["patches"]))
 
 
@@ -388,7 +411,9 @@ def text(r, limit=30):
         L.append(f"  {i['n']:5}  {i['what']}" + (f"  (x{i['weight']})" if i["weight"] != 1 else ""))
     L.append(f"\n  {s['shared']} records both edit: {s['patched']} already patched, {s['fine']} fine, "
              f"{s['shared'] - s['patched'] - s['fine']} conflicting")
-    L.append(f"  {s['clips_natural']} more clip candidates with rocks/cliffs/drifts/trees; {s['floating']} floating refs")
+    L.append(f"  {s['clips_high']} of the scored clips are high severity; {s['clips_low']} low-severity clips "
+             f"(markers, small clutter) and {s['clips_natural']} with rocks/cliffs/drifts/trees not scored; "
+             f"{s['floating']} floating refs")
     if r["patches"]:
         L.append("  existing patches:")
         for p in r["patches"]:
@@ -436,6 +461,12 @@ def text(r, limit=30):
             L.append(f"  {c['depth']:5}  {(c['a']['id'] + ' ' + c['a']['base'])[:40]:<40}  {c['b']['id']} {c['b']['base']}")
         if len(rest) > limit:
             L.append(f"  … {len(rest) - limit} more")
+    if r["ground"]:
+        L.append(f"\nGROUND CHANGED UNDER THE OTHER'S OBJECTS ({len(r['ground'])}; rocks and trees last, not scored)")
+        for g in r["ground"][:limit]:
+            what = f"hangs {g['lift']}" if g["lift"] >= g["sink"] else f"sunk {g['sink']}"
+            L.append(f"  {what:>10}  {g['id']} {g['base']} ({g['plugin']}): {g['by']} {g['change']:+d}"
+                     + ("  [natural]" if g["natural"] else ""))
     if r["floating"]:
         L.append(f"\nFLOATING in these areas ({len(r['floating'])}; not scored: icicles, lights and wall pieces "
                  f"float by design)")

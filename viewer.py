@@ -22,6 +22,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wv.env import NotFound, check_cache_dir  # noqa: E402
 from wv.report import Report, text as report_text  # noqa: E402
+from wv.picklist import PickList  # noqa: E402
+from wv.reviewed import Reviewed  # noqa: E402
 from wv.scene import World  # noqa: E402
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -34,6 +36,8 @@ def log(msg):
 
 class Handler(BaseHTTPRequestHandler):
     world = None
+    reviewed = None
+    picklist = None
     start = {}
 
     def log_message(self, fmt, *args):   # keep the console for our own messages
@@ -68,13 +72,28 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         try:
             if url.path == "/api/reload":
-                self.world.reload()
+                q = urllib.parse.parse_qs(url.query)
+                self.world.reload(auto=bool(q.get("auto")))
                 return self._send(200, dict(ok=True, plugins=len(self.world.ix.plugins)))
+            if url.path == "/api/reviewed":
+                n = int(self.headers.get("Content-Length") or 0)
+                return self._send(200, self._reviewed().change(json.loads(self.rfile.read(n) or b"{}")))
+            if url.path == "/api/picklist":
+                n = int(self.headers.get("Content-Length") or 0)
+                return self._send(200, self._picklist().change(json.loads(self.rfile.read(n) or b"{}")))
+            if url.path == "/api/profile":
+                n = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(n) or b"{}")
+                self.world.set_profile(req.get("profile"), follow=bool(req.get("follow")))
+                log(f"profile {self.world.ix.profile}" + (" (following MO2)" if self.world.follow else ""))
+                return self._send(200, self.world.profiles())
             if url.path == "/api/meshes":
                 n = int(self.headers.get("Content-Length") or 0)
                 paths = json.loads(self.rfile.read(n) or b"{}").get("m", [])
                 return self._send(200, self.world.meshes.batch(paths), "application/octet-stream")
             return self._send(404, dict(error="not found"))
+        except (NotFound, KeyError, ValueError) as e:
+            return self._send(400, dict(error=str(e.args[0]) if e.args else type(e).__name__))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return self._send(500, dict(error=f"{type(e).__name__}: {e}"))
@@ -94,12 +113,32 @@ class Handler(BaseHTTPRequestHandler):
             return w.details(q["k"], off=[n for n in (q.get("off") or "").split("|") if n])
         if name == "find":
             return w.find(q["q"])
+        if name == "changes":
+            return w.changes()
+        if name == "reviewed":
+            return self._reviewed().marks
+        if name == "picklist":
+            return self._picklist().state()
+        if name == "profiles":
+            return w.profiles()
         if name == "report":
             r = Report(w, q["a"], q["b"], clip_depth=float(q.get("depth") or 16)).build()
             r["text"] = report_text(r, limit=10 ** 6)
             log(f"report {r['a']['name']} + {r['b']['name']}: {r['summary']['size']} ({r['seconds']}s)")
             return r
         raise NotFound(f"unknown api: {name}")
+
+    def _reviewed(self):
+        """Marks of the current profile (the profile can change while the server runs)."""
+        if Handler.reviewed is None or Handler.reviewed.profile != self.world.ix.profile:
+            Handler.reviewed = Reviewed(self.world.cache_dir, self.world.ix.profile)
+        return Handler.reviewed
+
+    def _picklist(self):
+        """The disable list of the current profile."""
+        if Handler.picklist is None or Handler.picklist.profile != self.world.ix.profile:
+            Handler.picklist = PickList(self.world.cache_dir, self.world.ix.profile)
+        return Handler.picklist
 
     def _static(self, path):
         if path in ("", "/"):
@@ -121,7 +160,7 @@ def main():
     ap.add_argument("--radius", type=float, default=3000, help="horizontal radius in game units (default 3000)")
     ap.add_argument("--world", help="worldspace for --at (default Tamriel)")
     ap.add_argument("--cell", help="interior cell for --at")
-    ap.add_argument("--profile", help="MO2 profile (default: the esp toolkit's)")
+    ap.add_argument("--profile", help="MO2 profile (default: the one selected in MO2, followed while it changes)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--dump", metavar="FILE", help="write the scene JSON to FILE and exit")

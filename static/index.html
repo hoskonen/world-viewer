@@ -31,6 +31,10 @@
     </div>
     <div class="row">
       <button id="reload" title="Re-read the load order (after changing plugins in MO2) and rebuild the scene">Re-read load order</button>
+      <label class="checkline" title="When an active plugin is saved (in the CK or xEdit) or MO2 changes the profile, re-read the load order and rebuild this scene, keeping the camera and selection"><input type="checkbox" id="auto-reload" checked> reload when plugins are saved</label>
+    </div>
+    <div class="row">
+      <label title="The MO2 profile whose load order is shown. 'follow MO2' switches when you select another profile in MO2 (with reload on). Pick the profile you run the CK with to see your unsaved-to-game patch work">Profile <select id="profile"></select></label>
     </div>
   </section>
 
@@ -49,14 +53,18 @@
       <label class="slider" title="Real meshes: the model each object uses, found the way the game finds it (loose files in MO2 mods, then archives). Boxes: the object bounds (OBND)">shapes
         <select id="shape-mode"><option value="meshes" selected>real meshes</option><option value="boxes">boxes</option></select></label>
       <label><input type="checkbox" data-show="object" checked> objects <span class="n" id="n-object"></span></label>
-      <label class="slider" title="Rocks, cliffs, snow drifts, trees and plants: their boxes are much bigger than their shapes. Outlines: see-through">rocks, drifts, trees <span class="n" id="n-nat"></span>
+      <label class="slider" title="Rocks, cliffs, snow drifts: their boxes are much bigger than their shapes. See-through: drawn faint">rocks, cliffs, drifts <span class="n" id="n-nat"></span>
         <select id="nat-mode"><option value="solid" selected>solid</option><option value="outline">see-through</option><option value="hidden">hidden</option></select></label>
+      <label class="slider" title="Trees, shrubs, thickets, flowers and grass mounds placed as objects (TREE, FLOR and plant EditorIDs). The grass the game scatters from the landscape textures isn't placed, so it isn't here">trees, plants, grass <span class="n" id="n-plant"></span>
+        <select id="plant-mode"><option value="solid" selected>solid</option><option value="outline">see-through</option><option value="hidden">hidden</option></select></label>
       <label><input type="checkbox" data-show="actor" checked> actors <span class="n" id="n-actor"></span></label>
       <label><input type="checkbox" data-show="marker"> markers <span class="n" id="n-marker"></span></label>
       <label><input type="checkbox" data-show="light"> lights <span class="n" id="n-light"></span></label>
+      <label title="Marker and light shapes in the CK's colours (idle blue, heading red, X-marker orange, light yellow, sound green). Off: the plugin colour, like every other object"><input type="checkbox" id="ck-colors" checked> markers in CK colours</label>
       <label><input type="checkbox" data-show="fx"> effects, volumes <span class="n" id="n-fx"></span></label>
       <label title="A small colour key in the corner of the view, for the plugins shown"><input type="checkbox" id="show-key" checked> colour key in the view</label>
-      <label title="Write the plugin's name on the objects nearest the point the camera orbits (up to 40)"><input type="checkbox" id="show-names"> plugin names on objects</label>
+      <label title="Write the plugin's name on the objects in view. Grouped: one name per plugin for objects close together on screen, with how many; each object: one per object, nearest the point the camera orbits first (up to 40)"><input type="checkbox" id="show-names" checked> plugin names on objects
+        <select id="names-mode"><option value="group" selected>grouped</option><option value="each">each object</option></select></label>
       <label class="slider">opacity <input id="box-opacity" type="range" min="0.15" max="1" step="0.05" value="1"></label>
       <label><input type="checkbox" id="show-terrain" checked> terrain</label>
       <label><input type="checkbox" id="show-grid" checked> cell grid</label>
@@ -81,18 +89,31 @@
   </section>
 
   <section>
+    <h2>Navmesh</h2>
+    <div class="checks">
+      <label title="Navmeshes in the area, in the colour of the plugin (by the 'Colour by' choice). Click one to see who added and edited it"><input type="checkbox" id="nav-on"> show navmesh <span class="n" id="n-nav"></span></label>
+      <label title="Triangles more than 16 units under the terrain, drawn in red over everything. 'sunk': all of a navmesh is under the ground, usually on purpose"><input type="checkbox" id="nav-buried" checked> <span class="sw" style="background:#ff2d2d"></span>under the terrain <span class="n" id="n-nav-buried"></span></label>
+      <label title="Triangles lying on another navmesh at about the same height: two navmeshes on the same ground"><input type="checkbox" id="nav-overlap" checked> <span class="sw" style="background:#ff3df2"></span>on top of another navmesh <span class="n" id="n-nav-overlap"></span></label>
+      <button id="list-nav">List navmeshes</button>
+    </div>
+  </section>
+
+  <section>
     <h2>Problems</h2>
     <div class="checks">
       <label class="strong"><input type="checkbox" id="prob-on"> highlight problems</label>
+      <label title="How much a problem matters, from what is involved: two buildings inside each other is high; furniture or clutter in a wall is medium; an idle marker touching a firepit, or rocks and trees, is low. Clips also by depth relative to the smaller object">severity <select id="prob-sev"><option value="3">high only</option><option value="2" selected>medium and high</option><option value="1">all, also low</option></select> <span class="n" id="n-sev"></span></label>
       <label><input type="checkbox" data-prob="clip" checked> <span class="sw" style="background:#ff2d2d"></span>clipping with another plugin <span class="n" id="n-clip"></span></label>
       <label class="slider">min depth <input id="clip-depth" type="range" min="8" max="256" step="8" value="16"> <span id="clip-depth-v">16</span></label>
       <label title="Rocks, cliffs, snow drifts, trees and plants: their boxes are much bigger than their shapes. Outlines: see-through"><input type="checkbox" id="clip-nat" checked> ignore rocks, cliffs, drifts, trees</label>
       <label title="Check each box clip on the real meshes: pairs whose shapes don't cross are dropped, and the depth becomes how far one shape goes behind the other's surface. Needs real meshes loaded"><input type="checkbox" id="clip-mesh" checked> check on real meshes</label>
+      <label title="Clips you marked 'fine' (in an object's details or the problem list) stay hidden, also in later sessions, until either object moves or changes base"><input type="checkbox" id="clip-hide-fine" checked> hide clips marked fine <span class="n" id="n-fine"></span></label>
       <div class="row pair">
         <select id="clip-a" title="Only clips involving this plugin"><option value="-1">any plugin</option></select>
         <span>vs</span>
         <select id="clip-b" title="…against this plugin"><option value="-1">any plugin</option></select>
       </div>
+      <label title="The ground under it was raised or lowered by a plugin after the one that put it there: part of it now hangs in the air or is buried. Names the plugin whose terrain did it"><input type="checkbox" data-prob="ground" checked> <span class="sw" style="background:#00c8ff"></span>ground changed by a later mod <span class="n" id="n-ground"></span></label>
       <label><input type="checkbox" data-prob="float" checked> <span class="sw" style="background:#ff9f1a"></span>floating <span class="n" id="n-float"></span></label>
       <label><input type="checkbox" data-prob="multi" checked> <span class="sw" style="background:#e040fb"></span>moved by 2+ plugins <span class="n" id="n-multi"></span></label>
       <button id="list-problems">List problems</button>
@@ -115,7 +136,31 @@
   <div id="status"></div>
   <div id="objlabels"></div>
   <div id="key"></div>
-  <div id="help">drag: orbit · right-drag: pan · wheel: zoom · click: select · double-click: orbit there · F: focus selection · Esc: clear</div>
+  <div id="rect" hidden></div>
+  <div id="details" hidden>
+    <div class="dhead">
+      <button id="det-back" title="Back to the previous view and selection (Backspace)" disabled>&larr; Back</button>
+      <button id="det-close" title="Close (Esc)">&times;</button>
+    </div>
+    <div id="details-body"></div>
+  </div>
+  <div id="plist">
+    <div class="phead">
+      <button id="pl-toggle" class="pl-title" title="Show or hide the list">Disable list <span id="pl-n" class="n"></span></button>
+      <button id="pl-add" title="Add the selected objects (shift-click to select several). The list is kept on disk, apart from the selection, so losing the selection loses nothing" disabled>Add selected</button>
+      <button id="pl-undo" title="Undo the last add, remove or clear" disabled>Undo</button>
+    </div>
+    <div id="pl-body" hidden>
+      <div id="pl-rows"></div>
+      <div class="pfoot">
+        <label title="Pink outlines on the objects in the list"><input type="checkbox" id="pl-show" checked> outline in view</label>
+        <button id="pl-select" title="Select the ones in this scene">Select these</button>
+        <button id="pl-copy" title="Copy the list: Plugin.esp:ID per line, with base and plugin as a comment">Copy</button>
+        <button id="pl-clear" title="Empty the list (Undo brings it back)">Clear</button>
+      </div>
+    </div>
+  </div>
+  <div id="help">drag: orbit · right-drag: pan · wheel: zoom · click: select · shift-click: select more · shift-drag: select a rectangle (alt: take out) · double-click: orbit there · F: focus selection · Backspace: back · Esc: clear</div>
 </main>
 
 <aside id="panel" hidden>

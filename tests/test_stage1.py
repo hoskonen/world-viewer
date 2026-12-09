@@ -34,28 +34,37 @@ placed_by = {pl[r["p"]]["display"] for r in s["refs"]}
 for name in (ER, CLEFJ, "WinterholdSmithyRuins.esp", "OCW_Obscure's_CollegeofWinterhold.esp"):
     ok(name in placed_by, f"market area has refs placed by {name}")
 
-for rid, base in (("1401D77F", "MrkMarketStall01"), ("1401D785", "MrkMarketStall01"), ("1401D788", "MrkMarketStall01"),
-                  ("14008BEB", "CaveIDirtMound01snow"), ("1401D77D", "CaveIDirtMound01snow"),
-                  ("14008BF9", "NorDwelling03ExtCourtCap01Snow")):
-    r = refs.get(rid)
-    ok(r is not None and pl[r["p"]]["display"] == ER and r["b"] == base, f"{rid} is {base}, placed by {ER}")
+# Plugin:ID labels, not game FormIDs: the load index changes whenever the load order does
+for obj, base in (("01D77F", "MrkMarketStall01"), ("01D785", "MrkMarketStall01"), ("01D788", "MrkMarketStall01"),
+                  ("008BEB", "CaveIDirtMound01snow"), ("01D77D", "CaveIDirtMound01snow"),
+                  ("008BF9", "NorDwelling03ExtCourtCap01Snow")):
+    k = f"{ER}:{obj}"
+    r = keys.get(k)
+    ok(r is not None and pl[r["p"]]["display"] == ER and r["b"] == base, f"{k} is {base}, placed by {ER}")
 
-d = w.details("14008BF9")
-ok(d["chain"][0]["plugin"] == ER and d["base"]["edid"] == "NorDwelling03ExtCourtCap01Snow", "14008BF9 details: plugin and base")
-ok(abs(d["rot"][0] - 7.61) < 0.05 and abs(d["rot"][1] - 355.44) < 0.05, f"14008BF9 tilt {d['rot'][:2]}")
+CAP = f"{ER}:008BF9"
+d = w.details(CAP)
+ok(d["chain"][0]["plugin"] == ER and d["base"]["edid"] == "NorDwelling03ExtCourtCap01Snow", f"{CAP} details: plugin and base")
+ok(abs(d["rot"][0] - 7.61) < 0.05 and abs(d["rot"][1] - 355.44) < 0.05, f"{CAP} tilt {d['rot'][:2]}")
 
 
-def clips_clefj(rid, min_depth=16):
-    r = refs[rid]
+def clips_clefj(k, min_depth=16):
+    r = keys[k]
     return [(k, dep) for k, dep in r.get("clip", [])
             if pl[keys[k]["lr"]]["display"] == CLEFJ and not keys[k].get("nat") and dep >= min_depth]
 
 
-for rid in ("140033B3", "140028BD"):
-    c = clips_clefj(rid)
-    ok(len(c) > 0, f"road {rid} clips ClefJ's objects ({len(c)}, deepest {max((d for _, d in c), default=0)})")
+# The ER + ClefJ's patch (on since 2026-12-09) disables these roads; without it they clip ClefJ's graveyard
+PATCH = "Winterhold - Expanded Ruins - No Dungeon - ClefJ Winterhold - Patch.esp"
+patch_on = PATCH.lower() in w.ix.plugins
+for k in (f"{ER}:0033B3", f"{ER}:0028BD"):
+    if patch_on:
+        ok(keys[k]["st"] != "enabled" and not clips_clefj(k), f"road {k} is disabled by the patch, so it clips nothing")
+    else:
+        c = clips_clefj(k)
+        ok(len(c) > 0, f"road {k} clips ClefJ's objects ({len(c)}, deepest {max((d for _, d in c), default=0)})")
 
-road = refs["140033B3"]
+road = keys[f"{ER}:0033B3"]
 ok(road["h"][2] * 2 < 100, f"road box is flat ({road['h'][2] * 2:.0f} high): Update.esm's placeholder cube OBND is not used")
 
 states = {r["st"] for r in s["refs"]}

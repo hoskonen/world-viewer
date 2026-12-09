@@ -59,10 +59,16 @@ Requires Python 3.10+ and nothing to install. The plugin reading comes from the 
     depth*. Vanilla refs nobody edits aren't checked against each other. Rocks, cliffs, drifts and trees
     can be left out, since their boxes are much bigger than their shapes. Pick two plugins to see only
     the clips between them, for example Expanded Ruins vs ClefJ's;
-  - **floating**: the bottom is above the highest terrain under it, and nothing is under it;
+  - **ground changed by a later mod** (blue): a later plugin raised or lowered the ground under the
+    object, so part of it hangs in the air or is buried. Names the plugin whose terrain did it. See
+    "Floating and sunk" below;
+  - **floating**: the whole object is above the ground (measured on its mesh), and nothing is under
+    it. Unlike the one above, this can be the object's own plugin's doing;
   - **moved by 2+ plugins**: more than one plugin changes the ref's position or rotation.
 
-  **List problems** gives a copyable list.
+  **Severity** (high only / medium and high / all) filters every problem by how much it matters;
+  medium and high is the default. See "Severity" below. **List problems** gives a copyable list, most
+  severe first, each marked H, M or L.
 - **Terrain:** hover a cell to see which plugin's `LAND` wins and what every other plugin changes
   (heights, vertex colours, textures…). You can also tint the terrain by its winner, make it
   see-through, and turn the cell grid and labels on and off.
@@ -71,9 +77,23 @@ Requires Python 3.10+ and nothing to install. The plugin reading comes from the 
   it.
 - **Load here** rebuilds the scene around the point the camera orbits. **Re-read load order** picks up
   changes made in MO2 without restarting the server.
+- **Profile:** which MO2 profile's load order is shown. **follow MO2** (the default) uses the profile
+  selected in MO2 and switches when you select another there; or pick one to stay on it. Use the profile
+  you run the CK with to see the patch you're working on: a patch enabled only in the CK profile does
+  nothing in the others. `--profile NAME` on the command line fixes it from the start.
+- **Reload when plugins are saved** (on by default): save a plugin in the CK or xEdit, or change the
+  profile in MO2, and the scene rebuilds by itself, keeping the camera and the selection. See below.
 
 Camera: drag to orbit, right-drag to pan, wheel to zoom (towards the cursor), double-click to orbit
 around a point, F to focus the selection, Esc to clear it, and the arrow keys to pan.
+
+**Layout.** Lists and reports (problems, initially disabled, navmesh, the patch report) open in the
+panel on the right and stay open until you close them with ×. Their sections are folded: you see each
+category with its count and its high, medium and low counts, and open the one you want. The details of
+the selected object or navmesh open in a card at the left of the view, so the list stays in sight while
+you work down it. Clicking a row flies the camera there. **← Back** in the card (or Backspace) returns
+to where the camera was and what was selected before the jump, step by step. Esc closes the card and
+clears the selection, but leaves the list open.
 
 ## Real shapes
 
@@ -87,10 +107,32 @@ boxes were. **Boxes** switches back to the bounds (OBND).
 - **What is drawn.** Only the visible triangles: `BSTriShape` and its variants, plus old `NiTriShape`
   meshes. Node transforms are applied, and hidden parts and editor markers are left out. Havok collision
   is not read.
+- **What counts as a marker.** Besides EditorIDs with "marker" and bases without bounds: idle and sound
+  markers (`IDLM`, `SOUN`), and anything whose model is one of the CK's marker meshes
+  (`meshes\markers\...`, `marker*.nif`, the dragon perches in `furniture\dragonfurniture`). That moves
+  the Civil War spawn, range and melee markers and the dragon perches from objects to **markers**. They
+  no longer count in clips, but keep the floating and ground checks (a spawn point in the air drops its
+  NPCs).
+- **Trees, plants, grass** have their own row in **Show**, apart from **rocks, cliffs, drifts**: `TREE`
+  and `FLOR` bases and EditorIDs with tree, shrub, bush, fern, plant, grass, flower, thicket, ivy, vine,
+  moss or mushroom. Each row is solid, see-through or hidden. The grass the game scatters from landscape
+  textures isn't placed as objects, so it can't be shown.
+- **Markers as the CK draws them.** A model with nothing visible is read again with its editor-only
+  geometry, the shape the CK shows: `markerxheading.nif` (heading marker), `markerx.nif` (X-marker),
+  the Civil War spawn and missile markers. Idle markers, lights and sound markers have no model in
+  their record; they use the CK's `marker_idle.nif`, `marker_light.nif` and `marker_sound.nif`.
+  These are drawn see-through and two-sided. With **markers in CK colours** (on by default) they take
+  the CK's colours: idle blue, heading red, X-marker orange, light yellow, sound green, other markers
+  purple. Turn it off to colour them by plugin like everything else. Show them with **markers** and
+  **lights**.
 - **Fallbacks.** A model that can't be found or read is drawn as its box. That happens when a mod points
   at a file that isn't there; the game can't load it either. A model with nothing visible (invisible
-  chairs, idle markers) draws nothing. Activators without a model are trigger volumes; they now count as
+  chairs) draws nothing. Activators without a model are trigger volumes; they now count as
   "effects, volumes" and are hidden by default.
+- **Actors** have no model of their own here (the game builds them from race, body and outfit), so they
+  are drawn as figures in their plugin's colour. Actors with bounds about a person's size across get a
+  standing figure about 133 units tall, scaled by the ref's scale, with a nose showing which way they
+  face. Others (animals, monsters) get a four-legged figure filling their bounds, head forward.
 - **Outlines.** A solid mesh gets no box outline, unless it has a problem in **Problems** mode.
   See-through meshes (disabled refs as ghosts, natural pieces set to "see-through") keep their box
   outline so they stay findable. Rocks, drifts and trees are solid by default now that they have their
@@ -106,7 +148,77 @@ boxes were. **Boxes** switches back to the bounds (OBND).
   is renewed when the file or archive changes. Measured on 2026-12-08: Winterhold, 250 models and 0.5 M
   triangles, took 7.5 s the first time (3.8 s of it indexing the mods' files, once per server start) and
   0.1 s after. Whiterun at radius 8000, 522 models and 1.2 M triangles, took about 6 s the first time.
-- The floating check still uses boxes.
+
+## Severity
+
+Not every clip is the same level of problem: an idle marker touching a firepit isn't two buildings
+inside each other. Each object gets a class from its base type, EditorID and size:
+
+- **structure:** doors, and statics, moveable statics and activators 256+ units across (houses, walls,
+  roads, stairs, platforms);
+- **furniture:** `FURN`: benches, crafting stations, beds;
+- **natural:** rocks, cliffs, drifts, trees and plants, and things hung on or grown over others by
+  design (icicles, cobwebs, ivy, banners);
+- **marker:** idle markers (`IDLM`, such as AI Overhaul's), Civil War spawn and missile points, and
+  anything else not drawn in game;
+- **clutter:** everything else.
+
+A clip's severity comes from the two classes and from its depth relative to the smaller object's
+longest side, since 10 units into a cup is a lot and into a castle wall it is nothing:
+
+| | structure | furniture | clutter | natural | marker |
+|---|---|---|---|---|---|
+| **structure** | high if 32+ deep and 5%+ of the smaller, else medium | high if 25%+, else medium | medium | medium if 64+ deep, else low | low |
+| **furniture** | | medium | medium if 25%+, else low | medium | low |
+| **clutter** | | | medium if 25%+, else low | low | low |
+| **natural** | | | | low | low |
+
+Anything in a door is high, unless the other side is natural. Ground changed by a later mod is high
+for structure and furniture, medium for clutter and markers (a spawn point in the air drops its NPCs),
+and medium for rocks and trees only from 64 units. Floating is medium for structure and furniture,
+otherwise low: icicles, lights and wall pieces float by design. Moved by 2+ plugins is low: mostly
+patches doing their job.
+
+The page measures depths again on the real meshes, so a clip's severity can change when its mesh
+depth comes in. The patch effort report scores only medium and high clips and ground changes; low
+ones are counted on their own line. On 2026-12-09 at the Winterhold market, after the mesh check:
+38 objects with a high problem, 72 medium, 16 more low. The same rules are in `wv/severity.py` and
+`static/severity.js`; `tests/test_severity.py` checks that they agree.
+
+## Floating and sunk: which mod's terrain did it
+
+An object usually floats or sinks because a *later* mod changed the terrain under it, not because of
+the mod that placed it. So for each object the ground is looked up twice:
+
+- **as its plugin saw it:** per cell, the last `LAND` copy at or before the plugin that put the object
+  there. That is the last plugin that moved it, or the one that placed it, or a later one that gave
+  its base object a new model (a mod that replaces a building's mesh and reshapes the ground for it
+  knew its own terrain);
+- **as the game sees it:** the winning `LAND`.
+
+Then, on the object's real mesh (all its vertices; the box when there is no mesh):
+
+- **lifted:** the underside (the lowest point in each 32-unit column) touched the plugin's ground, and
+  now hangs 24+ above the winning ground. An object sunk deep into the ground still stands in it after
+  the ground drops, so a rock's newly visible base doesn't count;
+- **sunk:** a part that was on or above the plugin's ground is now 24+ under the winning ground (64+
+  for rocks, trees and drifts, which are meant to sit in the ground). A floor at ground level counts
+  even over a deep foundation.
+
+The plugins whose `LAND` copies after it change the height at the worst point are named, with how
+much each raised or lowered it. Only objects where the ground under them moved 24 units or more are
+measured, so a mod re-saving a cell with the same heights costs nothing.
+
+Found on 2026-12-09:
+- **Winterhold:** ClefJ's Winterhold lowers the ground under a vanilla pine (it hangs 38) and raises
+  it over two destroyed vanilla farmhouses (sunk 33 and 36).
+- **Whiterun (radius 8000):** Restored Whiterun Defences lowers the ground under vanilla Civil War
+  siege spawn points (up to 469 in the air), a Landscape and Water Fixes road (377) and a vanilla
+  road (133), and raises it over a scaffold.
+
+The whole-object **floating** check now uses the mesh too: its lowest clearance over the winning
+ground, with the box only as a first filter. Winterhold builds in about 0.9 s warm with these checks;
+the first scene after a start takes about 1 s more while the mesh points are read.
 
 ## Clips on the real meshes
 
@@ -139,9 +251,15 @@ has no mesh (box fallback) stay box clips.
 - **Colour key in the view** (on by default): a small key in the bottom-right corner of the 3D view
   lists the plugins shown, by colour and count, top 10. Click a row to show only that plugin; click it
   again to show all. In Δ mode it lists the change classes instead.
-- **Plugin names on objects** (off by default): the plugin name is written on the 40 objects nearest
-  the point the camera orbits, in the plugin's colour. In Δ mode it adds what the plugin does to the
-  object. Overlapping labels are skipped, nearer objects first.
+- **Plugin names on objects** (on by default, grouped), in the plugin's colour. Initially disabled
+  refs get their own labels, in red with a ✕ (`✕ ClefJ's Winterhold 12`). In Δ mode it adds what the
+  plugin does to the object. Two ways:
+  - **grouped** (the default): one name per plugin for its objects close together on screen (within
+    150 pixels), at their middle, with how many (`ClefJ's Winterhold 42`). Zoom in and the groups split.
+    Big groups win a crowded spot.
+  - **each object:** one name per object, the 40 nearest the point the camera orbits.
+
+  Overlapping labels are skipped either way.
 
 ## Turning a mod off, and what a mod does
 
@@ -169,8 +287,48 @@ Hover a plugin in the legend for two buttons:
 
   Everything else is grey, or hidden. Each class can be toggled. **exit** leaves the mode.
 
+### Marking a clip fine
+
+Some clips are meant to be there: a post through a floor, a wall built into a rock. Press **fine** next
+to a clip (in an object's details or in **List problems**) and it drops out of the problems, the counts
+and the patch effort report. **hide clips marked fine** (under Problems, on by default) turns that off,
+so marked clips show again with an **unmark** button.
+
+- Marks are kept in `reviewed_<profile>.json` in the cache folder, so they last between sessions and
+  double as a record of what was checked. Each pair is stored by its two `Plugin.esp:ID` labels, with
+  each ref's base and position at the time.
+- **A mark lapses** when either ref changes base or moves more than 2 units: the clip is no longer the
+  one you looked at, so it shows again.
+- Two viewers on the same profile share the file; each re-reads it before changing it.
+
 In the Winterhold market, ClefJ's Winterhold adds 742 refs, moves 177 vanilla refs and disables 87
 (mostly vanilla clutter such as firewood piles, barrels and trees). Expanded Ruins only adds 75 there.
+
+## Disable list
+
+Refs collected for a patch to disable, kept apart from the selection, so one wrong click can't lose a
+long pick.
+
+- **Select several:** shift-click adds an object to the selection, or takes it out. **Shift-drag**
+  draws a rectangle and adds every object whose middle is inside it; **alt-shift-drag** takes them out.
+  The rectangle takes only objects drawn now and enabled at start, not markers, lights, effects or
+  actors. It doesn't know what's hidden behind a wall, so look at the outlines before adding. To leave
+  trees or rocks out, hide their row in **Show** first. A plain click or Esc starts over. The details
+  card shows the last one picked.
+- **Disable list** (top right of the view): **Add selected (n)** puts the selection in the list. The
+  card also has **+ disable list**. Refs already disabled at start are skipped, since there is nothing
+  for a patch to do, and so are refs already in the list.
+- The list is grouped by winning plugin. Click a row to fly there; a row from another area (greyed, with
+  its worldspace and grid) loads a scene around it. × removes a row, **Undo** takes back the last add,
+  remove or clear (up to 30 steps), and **Clear** asks first.
+- Refs in the list get pink outlines in the view (**outline in view**). **Select these** selects the ones
+  in the scene, and **Copy** gives `Plugin.esp:ID ; base · plugin · place` per line.
+- Kept on disk for each MO2 profile, in `picklist_<profile>.json` in the cache folder. Every change is
+  written at once, so the list survives a reload, a scene change, a page refresh and a crash.
+  Items are keyed by `Plugin.esp:ID`, so a load order change doesn't break them.
+
+Next (ROADMAP): a preview of the area without the list, and writing the list for the xEdit script that
+copies the refs into the patch and disables them.
 
 ## Patch effort report
 
@@ -188,6 +346,9 @@ lists:
   - **big objects** whose box overlaps many of the other plugin's objects, such as ClefJ's stone
     quarter platform. Each counts as one thing to check;
   - **other clip candidates**, deepest first;
+  - **ground changed under the other's objects**: one plugin's object hangs or is buried because the
+    other changed the terrain after it (see "Floating and sunk"). Each counts as one thing to check;
+    rocks and trees are listed but not scored;
   - floating refs, listed but not scored, since icicles and lights float by design.
 - **Terrain** cells both edit, and what each changes.
 - **Navmesh**: cells where both have navmeshes. That is CK work.
@@ -196,14 +357,63 @@ lists:
   spatial patches such as *Winterhold Smithy Ruins - ClefJ's Winterhold - Patch* (it moves one ClefJ's
   ref) and the lighting and LOS patches touching the same spot.
 
+**Clips on the real meshes.** With real meshes on, the report re-checks its clip candidates on the
+meshes in the page (in its own background worker), the same way as in the view. Pairs whose shapes
+don't cross, or cross less than the depth, and pairs marked fine drop out; the hubs, the clip count and
+the size are worked out again, and the report says how many of the box clips really cross. A pair where
+either side has no mesh stays a box clip. On 2026-12-09, ER and ClefJ's Winterhold went from **large**
+(53) to **medium** (27): 95 of 401 box clips cross. **Copy** puts the same line at the top of the text.
+
 The open items add up to a rough size: **small** (score under 10), **medium** (under 40) or **large**.
 Conflicts and clips count 1 each, a cell whose heights both change counts 3, and a cell where both
 have navmesh counts 4. Click any line to jump to it; the report stays open.
 
+## Reload when plugins are saved
+
+The server notes the size and time of the profile's `plugins.txt`, `loadorder.txt` and `modlist.txt`
+and of every active plugin. The page asks every 2.5 s whether any changed (about 20 ms). When one did,
+and the file has been quiet for 2 s (the CK writes a plugin in several steps), it re-reads the load
+order and rebuilds the scene with the camera and selection kept. The mods' file list is kept unless the
+profile itself changed. On Winterhold the server side takes about 0.4 s, then the scene and its meshes
+load as usual. Turn it off with **reload when plugins are saved**.
+
+When following MO2, it also reads the profile MO2 has selected, from MO2's `ModOrganizer.ini` (the
+portable one in the MO2 folder, or the instance in `%LOCALAPPDATA%\ModOrganizer` whose base directory is
+the MO2 folder). Selecting another profile in MO2 switches the viewer to it. Marks of clips marked fine
+are kept per profile.
+
+## Navmesh
+
+The Creation Kit shows only the navmesh that ends up loaded, the result of whatever plugins you have
+open, and can't tell you which mod a navmesh comes from. The viewer can. **show navmesh** (under
+Navmesh) draws every navmesh in the area just above the ground, in the colour of its plugin by the
+**Colour by** choice, with its triangle edges. Hover one for its plugin, winner and size; click one for:
+
+- its FormID and `Plugin:ID` to copy, its cell, the plugin that added it and the one whose copy wins;
+- the whole chain of plugins that edit it, so you can see which mod's version the game uses;
+- the navmeshes it lies on top of, each clickable.
+
+Two checks run on the server:
+
+- **Under the terrain** (red, drawn over everything so it shows through the ground): triangles whose
+  three corners are all more than 16 units below the winning terrain. Actors can't reach them. This
+  happens when a later mod raises the landscape over someone else's navmesh. A navmesh that is
+  *entirely* under the ground is listed as **sunk**: that is usually deliberate, since deleting a vanilla
+  navmesh crashes the game, so mods drop it far below the world instead (ClefJ's Winterhold sinks three
+  vanilla navmeshes in cell 27,24 about 19,000 units down).
+- **On top of another navmesh** (magenta): a triangle whose middle lies inside another navmesh's
+  triangle at about the same height (within 40 units), so two mods navmeshed the same ground. At
+  Winterhold, a vanilla navmesh in 26,26 overlaps WinterholdDestruction's by one triangle.
+
+**List navmeshes** lists the partly buried ones, the overlapping ones and the sunk ones, then how many
+each plugin adds, and every navmesh a mod adds or whose vanilla copy a mod edits. On Winterhold (radius
+4000): 68 navmeshes, 6,703 triangles, about 250 KB added to the scene.
+
 ## Read-only
 
 The viewer reads the MO2 profile, the plugins and the esp toolkit's index. It writes only its cache: the
-LAND and NAVM cell map and the mesh cache in `F:\ClaudeTemp\world-viewer`. It refuses a cache location on C: or inside the MO2 or game
+LAND and NAVM cell map, the mesh cache, the mods' file list and the clips marked fine, all in
+`F:\ClaudeTemp\world-viewer`. It refuses a cache location on C: or inside the MO2 or game
 folders. Paths can be overridden with `WV_ESP_TOOLS` (the esp toolkit) and `WV_CACHE`. The toolkit's own
 variables (`ESP_MO2_BASE`, `ESP_MO2_PROFILE`, …) choose the load order.
 
@@ -215,9 +425,10 @@ variables (`ESP_MO2_BASE`, `ESP_MO2_PROFILE`, …) choose the load order.
   drifts) with a cube; RoadStraight01Snow, a flat road, becomes ±653 on every axis. The game doesn't
   draw from `OBND`, so nobody notices in game, but it ruins box checks. When the winning `OBND` is such
   a cube and an earlier copy of the base has real bounds, the viewer uses the latest real one.
-- Clips are **candidates**: boxes are bounds, not shapes. The view draws real meshes now, but the
-  checks still use boxes; mesh clip checks are next.
-- Bases without bounds (markers, most lights) are drawn as 24-unit cubes and are hidden by default.
+- The server's clip check uses boxes as **candidates**; the page then checks them on the real meshes
+  (see "Clips on the real meshes"). The floating and sunk checks use the meshes on the server.
+- Bases without bounds (markers, most lights) are drawn as 24-unit cubes in box mode, and as their CK
+  marker meshes in mesh mode. They are hidden by default.
 
 ## Tests
 
@@ -227,9 +438,14 @@ python tests/test_report.py
 python tests/test_offdiff.py
 python tests/test_meshes.py
 node tests/test_meshclip.mjs
+python tests/test_autoreload.py
+python tests/test_navmesh.py
+python tests/test_ground.py
+python tests/test_severity.py
+python tests/test_picklist.py
 ```
 
-These run against the live load order and are pinned to the Winterhold findings checked by hand on
+These run against the live load order (the profile selected in MO2, as the viewer follows it) and are pinned to the Winterhold findings checked by hand on
 2026-12-08:
 
 - the market stalls, dirt mounds and court cap come from WinterholdDestruction.esm;
@@ -244,14 +460,29 @@ models whose bounds the CK got wrong). It also checks that activators without a 
 armour uses its ground model, and that the binary mesh answer parses to its exact length.
 `test_meshclip.mjs` runs the mesh clip check on boxes with known answers: 10 into another, 10 apart,
 sunk 1, a post through a slab, and a post 10 into floor and ceiling whose depth must be 10, not 190.
+`test_autoreload.py` fakes saved files and checks that a change is seen, reported as settling while
+new, and cleared after a reload. `test_severity.py` checks the classes and severities on known cases (an idle marker in a firepit is
+low; two buildings 120 into each other is high; an anvil in a wall is high), then runs the page's copy
+in Node on 1,500 cases and checks that it gives the same answers. `test_ground.py` runs the floating and sunk check on made-up terrain with known answers (a post left
+hanging, a deep pillar that isn't, a floor buried, the right plugin blamed), then checks the Winterhold
+pine and farmhouses. The stage 1 and report tests use `Plugin.esp:ID` labels, so a load order change
+doesn't break them, and follow whether the ER + ClefJ's patch is active. `test_navmesh.py` parses a made-up navmesh record and checks the
+Winterhold navmesh findings: the three vanilla navmeshes ClefJ's sinks in 27,24, and the overlap in 26,26.
+`test_picklist.py` checks the disable list store on a temporary folder: duplicates skipped, remove,
+clear, undo, one file per profile, a damaged file read as empty.
 
 ## Files
 
 - `viewer.py`: command line and HTTP server (localhost, single-threaded)
 - `wv/scene.py`: refs, boxes, start states, problems, details, search
 - `wv/report.py`: the patch effort report
+- `wv/navmesh.py`: NAVM geometry, and the buried and overlap checks
+- `wv/ground.py`: floating and sunk objects on their meshes, and which plugin's terrain did it
+- `wv/severity.py`, `static/severity.js`: object classes and problem severity (the same rules twice)
+- `wv/reviewed.py`: clips marked fine (`reviewed_<profile>.json` in the cache)
+- `wv/picklist.py`: the disable list (`picklist_<profile>.json` in the cache), with undo
 - `tests/`: `test_stage1.py`, `test_report.py`, `test_offdiff.py`, `test_meshes.py` (all against the
-  live load order), `test_meshclip.mjs` (Node, no game data)
+  live load order), `test_meshclip.mjs` (Node, no game data), `test_autoreload.py` (fake files), `test_navmesh.py`
 - `wv/terrain.py`: LAND and NAVM → cell map (cached) and VHGT heights
 - `wv/assets.py`: finds a model as the game would (loose files by MO2 mod priority, then archives)
 - `wv/bsa.py`, `wv/lz4.py`: SSE archive reader, and LZ4 frame decoding (uses the `lz4` package if

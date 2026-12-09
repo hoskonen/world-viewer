@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { placeVertices, bounds, checkPair } from './meshclip.js';
+import { HIGH, MEDIUM, LOW, SEV_NAMES, clipSeverity, groundSeverity, floatSeverity, sizeOf } from './severity.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -16,19 +17,28 @@ const S = {
   hidden: new Set(),     // plugin indices hidden (in the current colour mode)
   colorMode: 'p',
   show: { object: true, actor: true, marker: false, light: false, fx: false },
-  nat: 'solid',          // rocks, cliffs, drifts, trees: 'solid' | 'outline' (see-through) | 'hidden'
+  nat: 'solid',          // rocks, cliffs, drifts: 'solid' | 'outline' (see-through) | 'hidden'
+  plant: 'solid',        // trees, plants, grass: the same choices
   dis: { hideAll: false, disabled: true, parent: true, parked: false, deleted: false, ghost: true },
-  prob: { on: false, clip: true, float: true, multi: true, depth: 16, nat: true, a: -1, b: -1, mesh: true },
+  prob: { on: false, sev: MEDIUM, clip: true, ground: true, float: true, multi: true, depth: 16, nat: true, a: -1, b: -1, mesh: true, hideFine: true },
+  reviewed: null,        // clips marked fine, by pair key (from the server; kept between sessions)
+  nav: { on: false, buried: true, overlap: true },
+  back: [],              // camera and selection before each jump, for Back
+  open: new Set(),       // list sections the user opened
+  selNav: null,          // navmesh shown in the panel
   terrain: { on: true, grid: true, tint: false, opacity: 1 },
   boxOpacity: 1,
   shape: 'meshes',       // 'meshes' (real models) | 'boxes' (OBND)
-  overlay: { key: true, names: false },
+  ckColors: true,        // marker meshes in the CK's colours, not the plugin's
+  overlay: { key: true, names: true, group: true },
   visible: [],           // refs drawn right now (solid and ghost)
   off: [],               // plugin display names left out of the load order (server rebuilds the scene)
   diff: null,            // plugin display name whose effect is shown
   diffShow: { added: true, moved: true, disabled: true, enabled: true, deleted: true, edited: true, touched: true, rest: 'dim' },
   colorCache: new Map(), // plugin name -> colour, so colours stay put when plugins are turned off
   selected: null,
+  picked: new Set(),     // keys of the selected refs (shift-click adds); S.selected is the one in the details card
+  plist: { items: [], undo: 0, show: true, open: false },   // the disable list (server, per profile)
 };
 const DIFF_COLORS = {
   added: new THREE.Color('#2ecc71'), moved: new THREE.Color('#3d8bff'), disabled: new THREE.Color('#ff3b3b'),
@@ -39,7 +49,7 @@ const DIFF_TEXT = {
   added: 'adds', moved: 'moves', disabled: 'disables (directly or through an enable parent)', deleted: 'deletes',
   enabled: 'enables', edited: 'changes base, scale or enable parent', touched: 'edits, no visible change (other fields, or overridden later)',
 };
-const PROB_COLORS = { clip: new THREE.Color('#ff2d2d'), float: new THREE.Color('#ff9f1a'), multi: new THREE.Color('#e040fb') };
+const PROB_COLORS = { clip: new THREE.Color('#ff2d2d'), ground: new THREE.Color('#00c8ff'), float: new THREE.Color('#ff9f1a'), multi: new THREE.Color('#e040fb') };
 
 // ---- three.js setup ------------------------------------------------------------------------------
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -64,10 +74,61 @@ const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(0.6, -0.8, 1.4);
 scene3.add(sun);
 
-const groups = { objects: new THREE.Group(), terrain: new THREE.Group(), grid: new THREE.Group(), overlay: new THREE.Group() };
+const groups = { objects: new THREE.Group(), terrain: new THREE.Group(), grid: new THREE.Group(), overlay: new THREE.Group(), navmesh: new THREE.Group() };
 Object.values(groups).forEach((g) => scene3.add(g));
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 unitBox.userData.keep = true;
+
+function mergeParts(parts) {
+  const n = parts.reduce((a, g) => a + g.attributes.position.count, 0);
+  const pos = new Float32Array(n * 3);
+  let o = 0;
+  for (const g of parts) { pos.set(g.attributes.position.array, o); o += g.attributes.position.array.length; g.dispose(); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  g.userData.keep = true;
+  return g;
+}
+
+// actors (NPCs, levelled NPCs) as a standing figure: feet at the origin, about 133 units tall like a
+// human in game, facing +Y (the nose shows which way)
+const HUMAN = (() => {
+  const parts = [];
+  const add = (g, x, y, z, sx = 1, sy = 1, sz = 1) => {
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    parts.push(g.index ? g.toNonIndexed() : g);
+  };
+  const limb = (r, len) => new THREE.CapsuleGeometry(r, len, 3, 8).rotateX(Math.PI / 2);
+  add(limb(7, 46), -8, 0, 33);                              // legs
+  add(limb(7, 46), 8, 0, 33);
+  add(limb(15, 28), 0, 0, 84, 1, 0.65, 1);                 // body
+  add(limb(5, 44), -21, 0, 86);                             // arms
+  add(limb(5, 44), 21, 0, 86);
+  add(new THREE.SphereGeometry(11, 12, 8), 0, 0, 122);      // head
+  add(new THREE.BoxGeometry(5, 8, 5), 0, 11, 122);          // nose
+  return mergeParts(parts);
+})();
+
+// other actors (animals, monsters) as a four-legged figure filling their bounds (unit cube, head at +Y)
+const CREATURE = (() => {
+  const parts = [];
+  const add = (g, x, y, z, sx = 1, sy = 1, sz = 1) => {
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    parts.push(g.index ? g.toNonIndexed() : g);
+  };
+  add(new THREE.SphereGeometry(0.5, 12, 8), 0, -0.05, 0.12, 0.8, 0.75, 0.42);   // body
+  for (const [x, y] of [[-0.25, -0.28], [0.25, -0.28], [-0.25, 0.2], [0.25, 0.2]]) {
+    add(new THREE.CylinderGeometry(0.07, 0.06, 0.5, 6).rotateX(Math.PI / 2), x, y, -0.25);   // legs
+  }
+  add(new THREE.SphereGeometry(0.5, 10, 8), 0, 0.38, 0.3, 0.38, 0.3, 0.32);     // head
+  return mergeParts(parts);
+})();
+// an actor is drawn as a person when its bounds are about a person's size across
+const humanLike = (r) => r.h[0] <= 35 && r.h[1] <= 35;
 // real meshes, by model path: BufferGeometry, or null when the model has no visible triangles;
 // absent while not loaded, and for models that were not found (those are drawn as boxes)
 const meshGeo = new Map();
@@ -152,10 +213,18 @@ $('key').addEventListener('click', (e) => {
 });
 
 const NAME_MAX = 40;
+const GROUP_PX = 150;
+const DISABLED_RED = new THREE.Color('#ff5a5a');   // grouped names: objects of one plugin this close on screen share one name
 const namePool = [];
 const nv = new THREE.Vector3();
+
+function nameEl(n) {
+  let el = namePool[n];
+  if (!el) { el = document.createElement('div'); $('objlabels').append(el); namePool.push(el); }
+  return el;
+}
+
 function placeNames(w, h) {
-  const box = $('objlabels');
   if (!S.overlay.names || !S.data) { namePool.forEach((el) => { el.style.display = 'none'; }); return; }
   const t = controls.target;
   const near = [];
@@ -164,20 +233,50 @@ function placeNames(w, h) {
     near.push([dx * dx + dy * dy + dz * dz, r]);
   }
   near.sort((a, b) => a[0] - b[0]);
-  let n = 0;
-  const taken = [];   // screen spots already labelled: nearer objects win, overlapping labels are skipped
+  const colorOf = (r) => {
+    const i = colorIdx(r);
+    if (offAtStart(r) && !S.data.diff) return DISABLED_RED;
+    return S.data.diff ? (r.d ? DIFF_COLORS[r.d] : GRAY) : (S.colors[i] || GRAY);
+  };
+  // initially disabled refs get their own labels: a red ✕ and the name in red
+  const offAtStart = (r) => r.st !== 'enabled' && r.st !== 'unknown';
+  const textOf = (r) => (offAtStart(r) ? '✕ ' : '') + shortName(pluginName(colorIdx(r))) + (S.data.diff && r.d ? ` · ${r.d}` : '');
+  // where each object is on screen, nearest the orbit point first
+  const spots = [];
   for (const [, r] of near) {
-    if (n >= NAME_MAX) break;
     nv.set(r.c[0] - O.x, r.c[1] - O.y, r.c[2] - O.z + Math.max(...r.h) * 0.6).project(camera);
     if (nv.z > 1 || Math.abs(nv.x) > 1 || Math.abs(nv.y) > 1) continue;
-    const sx = (nv.x + 1) / 2 * w, sy = (1 - nv.y) / 2 * h;
+    spots.push([r, (nv.x + 1) / 2 * w, (1 - nv.y) / 2 * h]);
+  }
+  let labels;   // [x, y, text, colour, count]
+  if (S.overlay.group) {
+    // one name per plugin (per diff kind) for objects close together: a group starts at the nearest
+    // object and takes the same plugin's objects within GROUP_PX; its name sits at their middle
+    const groupsBy = new Map();
+    for (const [r, x, y] of spots) {
+      const key = textOf(r);
+      const list = groupsBy.get(key) || [];
+      if (!groupsBy.has(key)) groupsBy.set(key, list);
+      const g = list.find((g) => Math.hypot(g.x0 - x, g.y0 - y) < GROUP_PX);
+      if (g) { g.n++; g.sx += x; g.sy += y; }
+      else list.push({ x0: x, y0: y, sx: x, sy: y, n: 1, r, order: spots.length });
+    }
+    labels = [];
+    for (const [text, list] of groupsBy) for (const g of list) labels.push([g.sx / g.n, g.sy / g.n, text, colorOf(g.r), g.n]);
+    labels.sort((a, b) => b[4] - a[4]);   // big groups first, so they win a crowded spot
+  } else {
+    labels = spots.map(([r, x, y]) => [x, y, textOf(r), colorOf(r), 1]);
+  }
+  let n = 0;
+  const taken = [];   // screen spots already labelled: overlapping labels are skipped
+  for (const [sx, sy, text, c, count] of labels) {
+    if (n >= NAME_MAX) break;
     if (taken.some(([x, y]) => Math.abs(x - sx) < 110 && Math.abs(y - sy) < 16)) continue;
     taken.push([sx, sy]);
-    let el = namePool[n];
-    if (!el) { el = document.createElement('div'); box.append(el); namePool.push(el); }
-    const i = colorIdx(r);
-    const c = S.data.diff ? (r.d ? DIFF_COLORS[r.d] : GRAY) : (S.colors[i] || GRAY);
-    el.textContent = shortName(pluginName(i)) + (S.data.diff && r.d ? ` · ${r.d}` : '');
+    const el = nameEl(n);
+    el.innerHTML = esc(text) + (count > 1 ? `<span class="cnt">${count}</span>` : '');
+    el.classList.toggle('grp', count > 1);
+    el.classList.toggle('off', text.startsWith('✕'));
     el.style.color = '#' + c.getHexString();
     el.style.display = '';
     el.style.transform = `translate(-50%,-100%) translate(${sx}px, ${sy}px)`;
@@ -187,6 +286,7 @@ function placeNames(w, h) {
 }
 $('show-key').onchange = (e) => { S.overlay.key = e.target.checked; buildKey(); };
 $('show-names').onchange = (e) => { S.overlay.names = e.target.checked; };
+$('names-mode').onchange = (e) => { S.overlay.group = e.target.value === 'group'; if (!S.overlay.names) { S.overlay.names = $('show-names').checked = true; } };
 
 // ---- helpers ---------------------------------------------------------------------------------------
 function status(msg, err = false) {
@@ -253,6 +353,22 @@ const meshOf = (r) => (r.m === undefined ? undefined : meshGeo.get(S.data.models
 
 // clip partners passing the filters, as [key, depth, source]: source 'mesh' (measured on the real
 // shapes), 'box' (bounds only: no mesh for one side) or 'pending' (mesh check not done yet)
+// how much a problem matters (static/severity.js; classes come from the server as r.cls)
+const pairSeverity = (r, o, d) => clipSeverity(r.cls, o.cls, d, sizeOf(r.h), sizeOf(o.h), r.bt === 'DOOR' || o.bt === 'DOOR');
+const groundSev = (r) => (r.ground ? groundSeverity(r.cls, Math.max(r.ground.lift, r.ground.sink)) : 0);
+const floatSev = (r) => (r.float ? floatSeverity(r.cls) : 0);
+const MULTI_SEV = LOW;   // two plugins moving the same ref: mostly patches doing their job
+const sevChip = (v) => `<span class="sev sev${v}" title="${SEV_NAMES[v]} severity">${SEV_NAMES[v][0].toUpperCase()}</span>`;
+// the highest severity among an object's problems that are switched on
+function refSeverity(r) {
+  let v = 0;
+  if (S.prob.clip) for (const p of clipPairs(r)) v = Math.max(v, p[4]);
+  if (S.prob.ground) v = Math.max(v, groundSev(r));
+  if (S.prob.float) v = Math.max(v, floatSev(r));
+  if (S.prob.multi && r.multimove) v = Math.max(v, MULTI_SEV);
+  return v >= S.prob.sev ? v : 0;
+}
+
 function clipPairs(r) {
   if (!r.clip) return [];
   const out = [];
@@ -273,10 +389,58 @@ function clipPairs(r) {
       } else if (meshOf(r) !== undefined && meshOf(o) !== undefined) src = 'pending';
     }
     if (d < S.prob.depth) continue;
-    out.push([k, d, src]);
+    const sev = pairSeverity(r, o, d);
+    if (sev < S.prob.sev) continue;
+    const fine = fineMark(r, o);
+    if (fine === 'fine' && S.prob.hideFine) continue;
+    out.push([k, d, src, fine, sev]);
   }
   return out;
 }
+
+// ---- clips marked fine ---------------------------------------------------------------------------------
+// A mark holds both refs' base and position when it was made; once either has moved or changed base
+// it no longer applies ('stale') and the clip shows again.
+const samePos = (p, q) => p && q && p.every((v, i) => Math.abs(v - q[i]) < 2);
+function fineMark(r, o) {
+  const m = S.reviewed?.[pairKey(r.k, o.k)];
+  if (!m) return null;
+  for (const x of [r, o]) {
+    const was = m.refs?.[x.k];
+    if (!was || was.base !== (x.b || x.bt) || !samePos(was.pos, x.pos)) return 'stale';
+  }
+  return 'fine';
+}
+
+async function setFine(ka, kb, on) {
+  const r = S.byKey.get(ka), o = S.byKey.get(kb);
+  const pair = pairKey(ka, kb);
+  let body;
+  if (on) {
+    if (!r || !o) return;
+    const side = (x) => ({ id: x.id, base: x.b || x.bt, pos: x.pos, plugin: pluginName(x.lr) });
+    const c = (r.clip || []).find(([k]) => k === kb);
+    const res = meshClip.get(pair);
+    body = { pair, mark: { refs: { [ka]: side(r), [kb]: side(o) }, depth: res?.n ? Math.round(res.d) : c?.[1], src: res ? 'mesh' : 'box' } };
+  } else body = { pair, remove: true };
+  try {
+    S.reviewed = await api('/api/reviewed', { method: 'POST', body: JSON.stringify(body) });
+  } catch (e) { status(e.message, true); return; }
+  status(on ? `marked fine: ${r.b || r.id} × ${o.b || o.id}` : 'mark removed');
+  rebuild();
+  // refresh what the panel shows
+  const h = $('panel').hidden ? '' : $('panel-body').querySelector('h3')?.textContent;
+  if (h === 'Problems') $('list-problems').click();
+  if (S.selected && !$('details').hidden) select(S.selected);
+}
+
+// the clips of r that are marked fine and so hidden: [partner key, mark]
+function hiddenFine(r) {
+  return (r.clip || []).map(([k]) => S.byKey.get(k)).filter((o) => o && fineMark(r, o) === 'fine')
+    .map((o) => [o.k, S.reviewed[pairKey(r.k, o.k)]]);
+}
+const fineBtn = (ka, kb) => `<button class="mini" data-fine="${esc(ka)}|${esc(kb)}" title="This clip is intended or doesn't show: hide it from now on (kept between sessions; comes back if either object moves)">fine</button>`;
+const unfineBtn = (ka, kb) => `<button class="mini" data-unfine="${esc(ka)}|${esc(kb)}">undo</button>`;
 
 function placed(r) {
   let p = placedCache.get(r.k);
@@ -346,14 +510,27 @@ clipWorker.onmessage = (e) => {
     clipJob = null;
     rebuild();
     status(`clip check on meshes: ${job.crossing} of ${job.total} box clips really cross (${(m.ms / 1000).toFixed(1)}s)`);
-    if (S.selected && !$('panel').hidden) select(S.selected);
+    if (S.selected && !$('details').hidden) select(S.selected);
   }
 };
 
+// the ground under it moved after the plugin that positioned it (server: wv/ground.py)
+function groundText(r, html = true) {
+  const g = r.ground;
+  if (!g) return '';
+  const name = (i) => (html ? `<b>${esc(pluginName(i))}</b>` : pluginName(i));
+  const by = g.by.map(([i, d]) => `${name(i)} ${d > 0 ? 'raised' : 'lowered'} the ground ${Math.abs(d)}`).join(', ') || 'a later plugin changed the ground';
+  return g.lift >= g.sink
+    ? `hangs up to ${g.lift} above the ground: ${by} after ${name(g.seen)} put it there`
+    : `sunk ${g.sink} deeper: ${by} after ${name(g.seen)} put it there`;
+}
+const groundShort = (r) => (r.ground.lift >= r.ground.sink ? `lifted ${r.ground.lift}` : `sunk ${r.ground.sink}`);
+
 function problemOf(r) {
   if (S.prob.clip && clipPairs(r).length) return 'clip';
-  if (S.prob.float && r.float) return 'float';
-  if (S.prob.multi && r.multimove) return 'multi';
+  if (S.prob.ground && r.ground && groundSev(r) >= S.prob.sev) return 'ground';
+  if (S.prob.float && r.float && floatSev(r) >= S.prob.sev) return 'float';
+  if (S.prob.multi && r.multimove && MULTI_SEV >= S.prob.sev) return 'multi';
   return null;
 }
 
@@ -365,8 +542,9 @@ function drawMode(r) {
     if (r.d === 'disabled' || r.d === 'deleted') return 'ghost';   // what the plugin takes away
   }
   if (S.hidden.has(colorIdx(r))) return null;
-  if (r.nat && S.nat === 'hidden') return null;
-  const shape = r.nat && S.nat === 'outline' ? 'ghost' : 'solid';
+  const natMode = r.plant ? S.plant : r.nat ? S.nat : 'solid';
+  if (natMode === 'hidden') return null;
+  const shape = natMode === 'outline' ? 'ghost' : 'solid';
   if (r.st === 'enabled' || r.st === 'unknown') return shape;
   if (S.dis.hideAll || !S.dis[r.st]) return null;
   return S.dis.ghost ? 'ghost' : shape;
@@ -426,16 +604,30 @@ function disposeGroup(g) {
 }
 
 const GRAY = new THREE.Color('#b9bcc2');
+// the colour the CK draws a marker mesh in, by its file name
+const CK_COLORS = [
+  ['markerxheading', '#e8322a'], ['marker_idle', '#3f6fff'], ['markerx', '#ff8a1e'],
+  ['marker_light', '#ffd84a'], ['marker_sound', '#3fc46a'],
+];
+function ckColor(path) {
+  const name = path.toLowerCase().split(/[\\/]/).pop();
+  const hit = CK_COLORS.find(([k]) => name.startsWith(k));
+  return new THREE.Color(hit ? hit[1] : '#c45cff');
+}
+
 function refColor(r, prob) {
   if (S.data.diff) return r.d ? DIFF_COLORS[r.d] : GRAY.clone().lerp(new THREE.Color('#ffffff'), 0.3);
-  const c = S.colors[colorIdx(r)] || GRAY;
+  const ck = S.ckColors ? geoOf(r)?.userData?.ck : undefined;
+  const c = ck || S.colors[colorIdx(r)] || GRAY;
   if (S.prob.on && !prob) return c.clone().lerp(GRAY, 0.8);
   return c;
 }
 
 // the geometry a ref is drawn with: a cached mesh, null (model has nothing visible), undefined (a box)
 function geoOf(r) {
-  if (S.shape !== 'meshes' || r.m === undefined) return undefined;
+  if (S.shape !== 'meshes') return undefined;
+  if (r.kind === 'actor') return humanLike(r) ? HUMAN : CREATURE;
+  if (r.m === undefined) return undefined;
   return meshGeo.get(S.data.models[r.m]);
 }
 
@@ -480,6 +672,8 @@ function buildObjects() {
   const meshMat = new THREE.MeshLambertMaterial({ color: 0xffffff,
     transparent: op < 1, opacity: op, depthWrite: op >= 1 });
   const meshGhostMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false });
+  // marker meshes: see-through and two-sided, as the CK draws them
+  const markerMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide });
 
   // refs with a loaded mesh go into one instanced mesh per model; the rest are boxes
   const boxes = { solid: [], ghost: [] };
@@ -496,8 +690,9 @@ function buildObjects() {
   addInstanced(unitBox, boxes.solid, solidMat, refMatrix, probs);
   addInstanced(unitBox, boxes.ghost, ghostMat, refMatrix, probs);
   for (const [g, lists] of byModel) {
-    if (lists.solid.length) addInstanced(g, lists.solid, meshMat, meshMatrix, probs);
-    if (lists.ghost.length) addInstanced(g, lists.ghost, meshGhostMat, meshMatrix, probs);
+    const place = g === CREATURE ? refMatrix : meshMatrix;   // the creature figure fills the bounds
+    if (lists.solid.length) addInstanced(g, lists.solid, g.userData?.editor ? markerMat : meshMat, place, probs);
+    if (lists.ghost.length) addInstanced(g, lists.ghost, meshGhostMat, place, probs);
   }
 
   const edgeColor = (r) => {
@@ -519,15 +714,12 @@ function buildObjects() {
 }
 
 // fetch the meshes of the scene's models that are not loaded yet, then draw them
-async function loadMeshes() {
-  if (S.shape !== 'meshes' || !S.data) return;
-  const want = S.data.models.filter((m) => !meshGeo.has(m) && !meshMissing.has(m));
-  if (!want.length) { runMeshClips(); return; }
-  const token = ++meshLoading;
+// fetch models into meshGeo / meshMissing, 40 at a time; onChunk(done, total) after each chunk
+// (returning false stops). Returns the number of triangles loaded, or null on an error.
+async function fetchModels(want, onChunk) {
   const CHUNK = 40;
   let tris = 0;
   for (let i = 0; i < want.length; i += CHUNK) {
-    status(`loading meshes ${i}/${want.length}…`);
     const part = want.slice(i, i + CHUNK);
     let buf;
     try {
@@ -536,7 +728,7 @@ async function loadMeshes() {
       buf = await res.arrayBuffer();
     } catch (e) {
       status(`meshes: ${e.message}`, true);
-      return;
+      return null;
     }
     const dv = new DataView(buf);
     let o = 0;
@@ -557,12 +749,28 @@ async function loadMeshes() {
       g.computeVertexNormals();
       g.computeBoundingSphere();
       g.userData.keep = true;
+      g.userData.editor = !!(flags & 4);   // a marker mesh the CK draws (idle, heading, light, sound)
+      if (g.userData.editor) g.userData.ck = ckColor(path);
       meshGeo.set(path, g);
       tris += nt;
     }
-    if (token !== meshLoading) return;   // a newer scene took over
-    rebuild();
+    if (onChunk && onChunk(Math.min(i + CHUNK, want.length), want.length) === false) return tris;
   }
+  return tris;
+}
+
+async function loadMeshes() {
+  if (S.shape !== 'meshes' || !S.data) return;
+  const want = S.data.models.filter((m) => !meshGeo.has(m) && !meshMissing.has(m));
+  if (!want.length) { runMeshClips(); return; }
+  const token = ++meshLoading;
+  status(`loading meshes 0/${want.length}…`);
+  const tris = await fetchModels(want, (done, total) => {
+    if (token !== meshLoading) return false;   // a newer scene took over
+    rebuild();
+    status(`loading meshes ${done}/${total}…`);
+  });
+  if (tris === null || token !== meshLoading) return;
   status(`${want.length} models loaded (${tris.toLocaleString()} triangles)`);
   runMeshClips();
 }
@@ -639,9 +847,24 @@ function buildTerrain() {
 function buildSelection() {
   invalidate();
   disposeGroup(groups.overlay);
+  updatePickCount();
+  const onTop = () => new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true });
+  if (S.plist.show && S.plist.items.length) {
+    const inList = S.plist.items.map((i) => S.byKey.get(i.k)).filter(Boolean);
+    if (inList.length) {
+      const l = edgeLines(inList, () => PLIST_COLOR, onTop());
+      l.renderOrder = 8;
+      groups.overlay.add(l);
+    }
+  }
+  const more = [...S.picked].map((k) => S.byKey.get(k)).filter((o) => o && o !== S.selected);
+  if (more.length) {
+    const l = edgeLines(more, () => new THREE.Color('#ffd24a'), onTop());
+    l.renderOrder = 10;
+    groups.overlay.add(l);
+  }
   const r = S.selected;
   if (!r) return;
-  const onTop = () => new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true });
   const sel = edgeLines([r], () => new THREE.Color('#ffd24a'), onTop());
   sel.renderOrder = 10;
   groups.overlay.add(sel);
@@ -673,7 +896,134 @@ function rebuild() {
   invalidate();
   if (!S.data) return;
   buildObjects();
+  buildNavmesh();
   buildSelection();
+}
+
+// ---- navmesh ------------------------------------------------------------------------------------------------
+const NAV_BURIED = new THREE.Color('#ff2d2d'), NAV_OVER = new THREE.Color('#ff3df2');
+const navSunk = (n) => n.buried.length === n.t.length / 3;   // all of it under the terrain: usually on purpose
+const navShown = (n) => !S.hidden.has(colorIdx(n));
+
+function navCenter(n) {
+  if (!n._c) {
+    const b = bounds3(n.v);
+    n._c = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
+    n._r = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) / 2;
+  }
+  return n._c;
+}
+function bounds3(v) {
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], v[i + k]); b[k + 3] = Math.max(b[k + 3], v[i + k]); }
+  return b;
+}
+
+// one mesh per navmesh, coloured by plugin; buried and overlapping triangles in their own colours.
+// Buried triangles are drawn again over everything, so they show through the terrain.
+function buildNavmesh() {
+  disposeGroup(groups.navmesh);
+  if (!S.nav.on || !S.data) return;
+  const lift = 4;   // just above the ground, as the CK draws it
+  for (const n of S.data.navmeshes) {
+    if (!navShown(n)) continue;
+    const nt = n.t.length / 3;
+    const buried = new Set(S.nav.buried ? n.buried : []), over = new Set(S.nav.overlap ? n.overlap_tris : []);
+    const base = S.colors[colorIdx(n)] || GRAY;
+    const pos = new Float32Array(nt * 9), col = new Float32Array(nt * 9), edge = [], under = [];
+    for (let t = 0; t < nt; t++) {
+      const c = buried.has(t) ? NAV_BURIED : over.has(t) ? NAV_OVER : base;
+      for (let k = 0; k < 3; k++) {
+        const i = n.t[t * 3 + k] * 3, o = t * 9 + k * 3;
+        pos[o] = n.v[i] - O.x; pos[o + 1] = n.v[i + 1] - O.y; pos[o + 2] = n.v[i + 2] - O.z + lift;
+        col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b;
+      }
+      for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) edge.push(...pos.slice(t * 9 + a * 3, t * 9 + a * 3 + 3), ...pos.slice(t * 9 + b * 3, t * 9 + b * 3 + 3));
+      if (buried.has(t)) under.push(...pos.slice(t * 9, t * 9 + 9));
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.45,
+      depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    mesh.userData.nav = n;
+    mesh.renderOrder = 2;
+    groups.navmesh.add(mesh);
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(edge), 3));
+    const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: base.clone().multiplyScalar(0.6), transparent: true, opacity: 0.8 }));
+    lines.renderOrder = 3;
+    groups.navmesh.add(lines);
+    if (under.length) {
+      const ug = new THREE.BufferGeometry();
+      ug.setAttribute('position', new THREE.BufferAttribute(new Float32Array(under), 3));
+      const um = new THREE.Mesh(ug, new THREE.MeshBasicMaterial({ color: NAV_BURIED, transparent: true, opacity: 0.35,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+      um.renderOrder = 6;
+      groups.navmesh.add(um);
+    }
+  }
+  if (S.selNav && navShown(S.selNav)) {
+    const n = S.selNav, e = [];
+    for (let t = 0; t < n.t.length / 3; t++) for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) {
+      for (const k of [a, b]) { const i = n.t[t * 3 + k] * 3; e.push(n.v[i] - O.x, n.v[i + 1] - O.y, n.v[i + 2] - O.z + lift + 1); }
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(e), 3));
+    const sel = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, transparent: true }));
+    sel.renderOrder = 12;
+    groups.navmesh.add(sel);
+  }
+}
+
+function navText(n) {
+  const nt = n.t.length / 3;
+  if (navSunk(n)) return 'all of it under the terrain (sunk; usually done on purpose, to retire a navmesh without deleting it)';
+  const bits = [];
+  if (n.buried.length) bits.push(`${n.buried.length} of ${nt} triangles under the terrain`);
+  const over = Object.values(n.overlap).reduce((a, b) => a + b, 0);
+  if (over) bits.push(`${over} triangles on top of another navmesh`);
+  return bits.join(' · ');
+}
+
+function selectNav(n, focus = false) {
+  S.selNav = n;
+  S.selected = null;
+  buildSelection();
+  buildNavmesh();
+  const nt = n.t.length / 3;
+  const chain = [n.p, ...n.eds].map((i, j, a) => `<tr class="${j === a.length - 1 ? 'win' : ''}"><td>${j === a.length - 1 ? 'WIN' : ''}</td><td>${esc(pluginName(i))}${j === 0 ? ' <span class="muted">added it</span>' : ''}</td></tr>`).join('');
+  const byK = new Map(S.data.navmeshes.map((x) => [x.k, x]));
+  const overs = Object.entries(n.overlap).map(([k, c]) => {
+    const o = byK.get(k);
+    return `<div data-nav="${esc(k)}"><span class="id">${o ? o.id : ''}</span><span>${esc(o ? pluginName(o.p) : k)}${o && o.w !== o.p ? ` <span class="muted">won by ${esc(pluginName(o.w))}</span>` : ''}</span><span class="d">${c} tris</span></div>`;
+  }).join('');
+  const note = navText(n);
+  openDetails(`
+    <h3>Navmesh ${n.id}</h3>
+    <div class="ids"><b>${n.id}</b> · ${esc(n.k)}</div>
+    <div class="note">The CK shows only the navmesh that ends up loaded; this is which plugin it comes from.</div>
+    <div class="btns">${btn('FormID', n.id)}${btn('Plugin:ID', n.k)}</div>
+    <table>
+      <tr><td>Cell</td><td>${n.cell ? n.cell.join(', ') : 'interior'}</td></tr>
+      <tr><td>Added by</td><td>${esc(pluginName(n.p))}</td></tr>
+      <tr><td>Winner</td><td>${esc(pluginName(n.w))}</td></tr>
+      <tr><td>Triangles</td><td>${nt}</td></tr>
+      <tr><td>Height</td><td>${(() => { const b = bounds3(n.v); return `z ${Math.round(b[2]).toLocaleString()} … ${Math.round(b[5]).toLocaleString()}`; })()}</td></tr>
+      ${note ? `<tr><td>Check</td><td>${esc(note)}</td></tr>` : ''}
+    </table>
+    <h4>Who added and edited it</h4><table class="chain">${chain}</table>
+    ${overs ? `<h4>Lies on top of</h4><div class="list">${overs}</div>` : ''}
+  `);
+  if (focus) {
+    pushBack();
+    const c = navCenter(n);
+    const t = new THREE.Vector3(c[0] - O.x, c[1] - O.y, c[2] - O.z);
+    // look down steeply: navmesh hugs the ground, and a shallow view of a buried one ends up inside a hill
+    const off = camera.position.clone().sub(controls.target).setZ(0).normalize().multiplyScalar(0.5).setZ(1).setLength(Math.max(900, n._r * 2.5));
+    controls.target.copy(t);
+    camera.position.copy(t).add(off);
+  }
 }
 
 // ---- legend and counts ------------------------------------------------------------------------------------
@@ -681,12 +1031,24 @@ function updateCounts() {
   const refs = S.data.refs;
   const by = (f) => refs.filter(f).length;
   for (const k of ['object', 'actor', 'marker', 'light', 'fx']) $('n-' + k).textContent = by((r) => r.kind === k);
-  $('n-nat').textContent = by((r) => r.nat);
+  $('n-nat').textContent = by((r) => r.nat && !r.plant);
+  $('n-plant').textContent = by((r) => r.plant);
   for (const k of ['disabled', 'parent', 'parked', 'deleted']) $('n-' + k).textContent = by((r) => r.st === k);
   const shown = refs.filter((r) => drawMode(r));
   $('n-clip').textContent = S.prob.clip ? shown.filter((r) => clipPairs(r).length).length : '';
-  $('n-float').textContent = shown.filter((r) => r.float).length;
-  $('n-multi').textContent = shown.filter((r) => r.multimove).length;
+  let fine = 0;
+  for (const r of refs) for (const [k] of r.clip || []) if (r.k < k && S.byKey.get(k) && fineMark(r, S.byKey.get(k)) === 'fine') fine++;
+  $('n-fine').textContent = fine || '';
+  const navs = S.data.navmeshes || [];
+  $('n-nav').textContent = navs.length || '';
+  $('n-nav-buried').textContent = navs.filter((n) => n.buried.length && !navSunk(n)).length + ' + ' + navs.filter(navSunk).length + ' sunk';
+  $('n-nav-overlap').textContent = navs.filter((n) => n.overlap_tris.length).length || '';
+  $('n-float').textContent = shown.filter((r) => r.float && floatSev(r) >= S.prob.sev).length;
+  $('n-ground').textContent = shown.filter((r) => r.ground && groundSev(r) >= S.prob.sev).length;
+  const bySev = [0, 0, 0, 0];
+  for (const r of shown) bySev[refSeverity(r)]++;
+  $('n-sev').textContent = `${bySev[HIGH]} high · ${bySev[MEDIUM]} medium` + (S.prob.sev <= LOW ? ` · ${bySev[LOW]} low` : '');
+  $('n-multi').textContent = MULTI_SEV >= S.prob.sev ? shown.filter((r) => r.multimove).length : 0;
   status(`${S.data.title} · ${shown.length} of ${refs.length} refs shown · ${S.data.cells.length} cells · built in ${S.data.seconds}s`);
 }
 
@@ -761,7 +1123,8 @@ $('lg-gen').onclick = legendSet(() => S.data.plugins.forEach((p, i) => p.generat
 // ---- turning plugins off, and what a plugin does -----------------------------------------------------------------
 function reloadSame() {
   const sel = S.selected?.k;
-  loadScene({ ...S.params, radius: $('radius').value }, { keepCamera: true, select: sel });
+  const picked = [...S.picked];
+  loadScene({ ...S.params, radius: $('radius').value }, { keepCamera: true, select: sel, picked });
 }
 
 function buildOffBar() {
@@ -807,7 +1170,7 @@ $('diffbar').addEventListener('click', (e) => {
 });
 
 // ---- loading a scene ----------------------------------------------------------------------------------------
-async function loadScene(params, { keepCamera = false, keepPanel = null, select: selectKey = null } = {}) {
+async function loadScene(params, { keepCamera = false, keepPanel = null, select: selectKey = null, picked = [] } = {}) {
   status(S.diff ? `comparing with and without ${S.diff}…` : 'building scene…');
   params = { ...params, off: S.off.join('|') || undefined, diff: S.diff || undefined };
   const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
@@ -818,6 +1181,8 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
     status(e.message, true);
     return;
   }
+  if (!S.reviewed) { try { S.reviewed = await api('/api/reviewed'); } catch { S.reviewed = {}; } }
+  loadPlist();   // per profile, and another viewer may have changed it
   S.data = data;
   S.params = params;
   meshClip.clear();
@@ -826,6 +1191,8 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
   clipJob = null;
   clipWorker.postMessage({ type: 'cancel' });
   $('panel').hidden = true;   // lists and details belong to the previous scene
+  $('details').hidden = true;
+  S.back = [];
   if (keepPanel) openPanel(keepPanel);   // ...except a patch report, which is about plugins, not the scene
   history.replaceState(null, '', '/?' + q);
   S.byKey = new Map(data.refs.map((r) => [r.k, r]));
@@ -834,6 +1201,8 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
   S.colors = assignColors(data.plugins, counts);
   S.hidden = defaultHidden();
   S.selected = null;
+  S.picked = new Set(picked.filter((k) => S.byKey.has(k)));
+  S.selNav = null;
   O.set(...data.origin);
   $('radius').value = Math.round(data.radius);
   $('scene-title').textContent = `${data.title} · ${data.space.edid || data.space.label} · profile ${data.profile}`;
@@ -841,7 +1210,8 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
   buildTerrain();
   buildLegend();
   rebuild();
-  if (selectKey && S.byKey.get(selectKey)) select(S.byKey.get(selectKey));
+  if (selectKey && S.byKey.get(selectKey)) select(S.byKey.get(selectKey), { keep: true });
+  renderPlist();
   loadMeshes();
   if (!keepCamera) {
     const f = data.focus && S.byKey.get(data.focus);
@@ -868,6 +1238,11 @@ function pick(ev) {
   const objs = groups.objects.children.filter((m) => m.isInstancedMesh && m.count);
   const hit = ray.intersectObjects(objs, false)[0];
   const terr = S.terrain.on ? ray.intersectObjects(groups.terrain.children, false)[0] : null;
+  const nav = S.nav.on ? ray.intersectObjects(groups.navmesh.children.filter((m) => m.userData.nav), false)[0] : null;
+  // navmesh lies on the ground: it wins over the terrain and over objects behind it
+  if (nav && (!hit || nav.distance <= hit.distance + 8) && (!terr || nav.distance <= terr.distance + 16)) {
+    return { nav: nav.object.userData.nav, point: nav.point };
+  }
   // an object behind opaque terrain is not under the cursor
   if (hit && (!terr || S.terrain.opacity < 1 || hit.distance <= terr.distance + 1)) {
     return { ref: hit.object.userData.refs[hit.instanceId], point: hit.point };
@@ -901,8 +1276,14 @@ function hover(ev) {
       (r.w !== r.p ? `<br>winner ${esc(pluginName(r.w))}` : '') +
       (r.st !== 'enabled' ? `<br><i>${stateText(r.st)}</i>` : '') +
       (p === 'clip' ? `<br><span style="color:#ff6b6b">clips ${clipPairs(r).length} object(s)</span>` : '') +
+      (r.ground && S.prob.ground ? `<br><span style="color:#7fdcff">${groundText(r)}</span>` : '') +
       (r.float && S.prob.float ? `<br><span style="color:#ffb347">floats ${r.float} above the ground</span>` : '') +
       (r.multimove && S.prob.multi ? `<br><span style="color:#ea80fc">moved by ${r.moved.map(pluginName).map(esc).join(', ')}</span>` : '');
+  } else if (h.nav) {
+    const n = h.nav;
+    html = `<b>Navmesh ${n.id}</b> · added by <b>${esc(pluginName(n.p))}</b>` + (n.w !== n.p ? `<br>winner ${esc(pluginName(n.w))}` : '') +
+      `<br><span class="muted">${n.t.length / 3} triangles${n.cell ? ` · cell ${n.cell.join(', ')}` : ''}</span>` +
+      (navText(n) ? `<br><span style="color:#ff8a8a">${esc(navText(n))}</span>` : '');
   } else {
     const c = h.cell;
     html = `<b>cell ${c.gx}, ${c.gy}</b> ${esc(c.edid)}<br>LAND wins: <b>${esc(pluginName(c.winner))}</b>` +
@@ -924,7 +1305,9 @@ renderer.domElement.addEventListener('pointerdown', (ev) => { downAt = [ev.clien
 renderer.domElement.addEventListener('click', (ev) => {
   if (downAt && Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 4) return;   // a drag, not a click
   const h = pick(ev);
-  if (h?.ref) select(h.ref);
+  if (h?.ref && ev.shiftKey) togglePick(h.ref);
+  else if (h?.ref) { S.selNav = null; buildNavmesh(); select(h.ref); }
+  else if (h?.nav) selectNav(h.nav);
 });
 renderer.domElement.addEventListener('dblclick', (ev) => {
   const h = pick(ev);
@@ -932,7 +1315,8 @@ renderer.domElement.addEventListener('dblclick', (ev) => {
 });
 window.addEventListener('keydown', (ev) => {
   if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT') return;
-  if (ev.key === 'Escape') { S.selected = null; buildSelection(); $('panel').hidden = true; }
+  if (ev.key === 'Escape') closeDetails();
+  if (ev.key === 'Backspace') { ev.preventDefault(); goBack(); }
   if ((ev.key === 'f' || ev.key === 'F') && S.selected) focusRef(S.selected);
 });
 
@@ -945,15 +1329,88 @@ function focusRef(r) {
   camera.position.copy(t).add(off);
 }
 
-async function select(r) {
+// shift-drag: select every object whose middle is inside a rectangle (alt-shift-drag takes them out).
+// Only objects drawn now, enabled at start (a disabled one has nothing left for a patch to do), and not
+// markers, lights or effects, which sit in and around everything.
+let rect = null;
+view.addEventListener('pointerdown', (ev) => {
+  if (!ev.shiftKey || ev.button !== 0 || ev.target !== renderer.domElement || !S.data) return;
+  controls.enabled = false;   // OrbitControls would pan on shift-drag
+  const b = view.getBoundingClientRect();
+  rect = { x0: ev.clientX - b.left, y0: ev.clientY - b.top, x1: ev.clientX - b.left, y1: ev.clientY - b.top, sub: ev.altKey };
+}, true);
+window.addEventListener('pointermove', (ev) => {
+  if (!rect) return;
+  const b = view.getBoundingClientRect();
+  rect.x1 = ev.clientX - b.left; rect.y1 = ev.clientY - b.top;
+  const el = $('rect');
+  el.hidden = Math.hypot(rect.x1 - rect.x0, rect.y1 - rect.y0) < 5;
+  el.classList.toggle('sub', rect.sub);
+  Object.assign(el.style, { left: Math.min(rect.x0, rect.x1) + 'px', top: Math.min(rect.y0, rect.y1) + 'px',
+    width: Math.abs(rect.x1 - rect.x0) + 'px', height: Math.abs(rect.y1 - rect.y0) + 'px' });
+});
+window.addEventListener('pointerup', () => {
+  if (!rect) return;
+  const r0 = rect;
+  rect = null;
+  $('rect').hidden = true;
+  setTimeout(() => { controls.enabled = true; });
+  if (Math.hypot(r0.x1 - r0.x0, r0.y1 - r0.y0) < 5) return;   // a shift-click: the click handler has it
+  const [xa, xb] = [Math.min(r0.x0, r0.x1), Math.max(r0.x0, r0.x1)];
+  const [ya, yb] = [Math.min(r0.y0, r0.y1), Math.max(r0.y0, r0.y1)];
+  const w = view.clientWidth, h = view.clientHeight;
+  const hits = [];
+  for (const r of S.visible) {
+    if (r.kind !== 'object' || (r.st !== 'enabled' && r.st !== 'unknown')) continue;
+    nv.set(r.c[0] - O.x, r.c[1] - O.y, r.c[2] - O.z).project(camera);
+    if (nv.z > 1) continue;
+    const sx = (nv.x + 1) / 2 * w, sy = (1 - nv.y) / 2 * h;
+    if (sx >= xa && sx <= xb && sy >= ya && sy <= yb) hits.push(r);
+  }
+  pickMany(hits, r0.sub);
+});
+
+function pickMany(refs, sub = false) {
+  if (S.selNav) { S.selNav = null; buildNavmesh(); }
+  const before = S.picked.size;
+  for (const r of refs) sub ? S.picked.delete(r.k) : S.picked.add(r.k);
+  const changed = Math.abs(S.picked.size - before);
+  status(sub ? `took ${changed} out of the selection (${S.picked.size} selected)` : `selected ${changed} more (${S.picked.size} selected)`);
+  if (S.selected && !S.picked.has(S.selected.k)) S.selected = null;
+  const last = S.selected || [...S.picked].map((k) => S.byKey.get(k)).filter(Boolean).pop();
+  if (last && last !== S.selected) select(last, { keep: true });
+  else if (!last) closeDetails();
+  else buildSelection();
+}
+
+// shift-click: add to the selection or take out of it
+function togglePick(r) {
+  if (S.selNav) { S.selNav = null; buildNavmesh(); }
+  if (S.picked.has(r.k)) {
+    S.picked.delete(r.k);
+    if (S.selected === r) {
+      const last = [...S.picked].map((k) => S.byKey.get(k)).filter(Boolean).pop();
+      if (last) select(last, { keep: true });
+      else closeDetails();
+      return;
+    }
+    buildSelection();
+    return;
+  }
+  select(r, { keep: true });
+}
+
+async function select(r, { keep = false } = {}) {
+  if (!keep) S.picked = new Set();
+  S.picked.add(r.k);
   S.selected = r;
   buildSelection();
-  openPanel(`<h3>${esc(r.b || r.bt)}</h3><div class="ids"><b>${r.id}</b> · ${esc(r.k)}</div><div class="muted">loading…</div>`);
+  openDetails(`<h3>${esc(r.b || r.bt)}</h3><div class="ids"><b>${r.id}</b> · ${esc(r.k)}</div><div class="muted">loading…</div>`);
   let d;
   try {
     d = await api('/api/ref?k=' + encodeURIComponent(r.k) + (S.off.length ? '&off=' + encodeURIComponent(S.off.join('|')) : ''));
   } catch (e) {
-    openPanel(`<h3>${esc(r.k)}</h3><div class="err">${esc(e.message)}</div>`);
+    openDetails(`<h3>${esc(r.k)}</h3><div class="err">${esc(e.message)}</div>`);
     return;
   }
   if (S.selected !== r) return;
@@ -968,30 +1425,97 @@ function openPanel(html) {
 }
 $('panel-close').onclick = () => { $('panel').hidden = true; resize(); };
 
+// object details: a card on the left of the view, apart from the lists in the panel
+function openDetails(html) {
+  $('details').hidden = false;
+  $('details-body').innerHTML = html;
+  $('det-back').disabled = !S.back.length;
+}
+function closeDetails() {
+  S.selected = null;
+  S.picked = new Set();
+  if (S.selNav) { S.selNav = null; buildNavmesh(); }
+  buildSelection();
+  $('details').hidden = true;
+}
+$('det-close').onclick = closeDetails;
+
+// Back: where the camera was and what was selected before the last jump to an object
+function pushBack() {
+  S.back.push({ pos: camera.position.clone(), target: controls.target.clone(), sel: S.selected, nav: S.selNav });
+  if (S.back.length > 50) S.back.shift();
+  $('det-back').disabled = false;
+}
+function goBack() {
+  const b = S.back.pop();
+  if (!b) return;
+  camera.position.copy(b.pos);
+  controls.target.copy(b.target);
+  controls.update();
+  if (b.sel) { S.selNav = null; buildNavmesh(); select(b.sel); }
+  else if (b.nav) selectNav(b.nav);
+  else closeDetails();
+  $('det-back').disabled = !S.back.length;
+  invalidate();
+}
+$('det-back').onclick = goBack;
+
+// list sections as accordions, closed at first; which are open is kept while the page is open
+function sec(id, title, n, body, extra = '') {
+  return `<details class="sec" data-sec="${id}"${S.open.has(id) ? ' open' : ''}><summary>${title} <span class="cnt">(${n})</span>${extra ? `<span class="sevs">${extra}</span>` : ''}</summary>${body}</details>`;
+}
+$('panel').addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (d.dataset?.sec) d.open ? S.open.add(d.dataset.sec) : S.open.delete(d.dataset.sec);
+}, true);
+// severity chips with counts for a section's summary line
+function sevCounts(sevs) {
+  return [HIGH, MEDIUM, LOW].map((v) => [v, sevs.filter((x) => x === v).length]).filter(([, c]) => c)
+    .map(([v, c]) => `<span class="sev sev${v}" title="${SEV_NAMES[v]}">${c}</span>`).join('');
+}
+
 function btn(label, text) {
   return `<button data-copy="${esc(text)}" title="${esc(text)}">${esc(label)}</button>`;
 }
-$('panel').addEventListener('click', (e) => {
+function onListClick(e) {
+  const pa = e.target.closest('[data-plist-add]');
+  if (pa) { const r = S.byKey.get(pa.dataset.plistAdd); if (r) plistAdd([r]); return; }
+  const pr = e.target.closest('[data-plist-remove]');
+  if (pr) { plistChange({ remove: [pr.dataset.plistRemove] }); return; }
   const b = e.target.closest('[data-copy]');
   if (b) { copy(b.dataset.copy, b); return; }
+  const nv = e.target.closest('[data-nav]');
+  if (nv) {
+    const n = S.data.navmeshes.find((x) => x.k === nv.dataset.nav);
+    if (n) selectNav(n, true);
+    return;
+  }
+  const f = e.target.closest('[data-fine],[data-unfine]');
+  if (f) {
+    const [ka, kb] = (f.dataset.fine || f.dataset.unfine).split('|');
+    setFine(ka, kb, !!f.dataset.fine);
+    return;
+  }
   const row = e.target.closest('[data-key]');
   if (row) {
     const r = S.byKey.get(row.dataset.key);
-    if (r) { select(r); focusRef(r); } else status(`${row.dataset.key} is not in this scene`, true);
+    if (r) { pushBack(); select(r); focusRef(r); } else status(`${row.dataset.key} is not in this scene`, true);
     return;
   }
   // report rows: a ref (select it, or load a scene around it, keeping the report open) or a place
   const ref = e.target.closest('[data-ref]');
   if (ref) {
     const r = S.byKey.get(ref.dataset.ref);
-    if (r) { S.selected = r; buildSelection(); focusRef(r); return; }
+    if (r) { pushBack(); select(r); focusRef(r); return; }
     const body = $('panel-body').innerHTML;
     loadScene({ ref: ref.dataset.ref, radius: $('radius').value }, { keepPanel: body });
     return;
   }
   const at = e.target.closest('[data-at]');
   if (at) loadScene({ at: at.dataset.at, radius: at.dataset.radius || $('radius').value, world: S.params.world }, { keepPanel: $('panel-body').innerHTML });
-});
+}
+$('panel').addEventListener('click', onListClick);
+$('details').addEventListener('click', onListClick);
 
 function renderDetails(r, d) {
   const fmt = (v) => v.map((x) => x.toFixed(1)).join(', ');
@@ -999,6 +1523,9 @@ function renderDetails(r, d) {
   const probs = [];
   const clips = clipPairs(r);
   if (clips.length) probs.push(`<span class="badge clip">clips ${clips.length}</span>`);
+  const rs = refSeverity(r);
+  if (rs) probs.unshift(`<span class="badge sevb${rs}">${SEV_NAMES[rs]}</span>`);
+  if (r.ground) probs.push(`<span class="badge ground">${groundShort(r)}</span>`);
   if (r.float) probs.push(`<span class="badge float">floats ${r.float}</span>`);
   if (r.multimove) probs.push(`<span class="badge multi">moved by ${r.moved.length} plugins</span>`);
   const ep = d.enable_parent;
@@ -1006,6 +1533,7 @@ function renderDetails(r, d) {
     ['Base', `${esc(d.base.type)} ${esc(d.base.edid)}<br><span class="mono">${esc(d.base.id || '')} · ${esc(d.base.record || '')}</span>`],
     ['Placed by', esc(d.chain[0]?.plugin)],
     ['Winner', esc(d.chain[d.chain.length - 1]?.plugin)],
+    ...(r.ground ? [['Ground', groundText(r)]] : []),
     ['Cell', d.cell ? `${esc(d.cell_edid)} <span class="mono">${esc(d.cell)}</span>${d.grid ? ` · grid ${d.grid.join(', ')}` : ''}` : esc(d.space_edid)],
     ['Position', `<span class="mono">${fmt(d.pos)}</span>`],
     ['Rotation', `<span class="mono">${d.rot.map((x) => x.toFixed(2)).join('°, ')}°</span>`],
@@ -1021,13 +1549,19 @@ function renderDetails(r, d) {
       <td>${i === d.chain.length - 1 ? 'WIN' : ''}</td><td>${esc(c.plugin)} <span class="muted">[${c.loid}]</span><br>
       <span class="muted">${esc(c.changes.join('; '))}</span>${c.pos && i > 0 && JSON.stringify(c.pos) !== JSON.stringify(d.chain[i - 1].pos) ? `<br>moved to <span class="mono">${fmt(c.pos)}</span>` : ''}</td></tr>`).join('');
 
-  const clipList = clips.sort((a, b) => b[1] - a[1]).map(([k, dep, src]) => {
+  const clipList = clips.sort((a, b) => b[4] - a[4] || b[1] - a[1]).map(([k, dep, src, fine, sev]) => {
     const o = S.byKey.get(k);
-    return `<div data-key="${esc(k)}"><span class="id">${o.id}</span><span>${esc(o.b || o.bt)} <span class="muted">${esc(pluginName(o.lr))}</span></span><span class="d">${dep} <span class="muted">${src}</span></span></div>`;
+    const mark = fine === 'fine' ? `<span class="muted">marked fine</span>${unfineBtn(r.k, k)}`
+      : (fine === 'stale' ? '<span class="muted" title="One of the two has moved or changed since">moved since marked</span>' : '') + fineBtn(r.k, k);
+    return `<div data-key="${esc(k)}"><span class="id">${o.id}</span><span>${sevChip(sev)} ${esc(o.b || o.bt)} <span class="muted">${esc(pluginName(o.lr))}</span></span><span class="d">${dep} <span class="muted">${src}</span>${mark}</span></div>`;
   }).join('');
+  const fineList = S.prob.hideFine ? hiddenFine(r).map(([k, m]) => {
+    const o = S.byKey.get(k);
+    return `<div data-key="${esc(k)}"><span class="id">${o.id}</span><span>${esc(o.b || o.bt)} <span class="muted">${esc(pluginName(o.lr))} · ${esc(m.at || '')}</span></span><span class="d">${unfineBtn(r.k, k)}</span></div>`;
+  }).join('') : '';
 
   const pos = d.pos.map((x) => x.toFixed(0)).join(', ');
-  openPanel(`
+  openDetails(`
     <h3>${esc(d.base.edid || d.base.type)}</h3>
     <div class="ids"><b>${d.id}</b> · ${esc(d.k)}</div>
     <div class="note">CK: same object ID; its load index is the plugin's slot among the files the CK loaded.</div>
@@ -1040,11 +1574,14 @@ function renderDetails(r, d) {
       ${btn('coords', pos)}
       ${btn('setpos', `player.setpos x ${d.pos[0].toFixed(0)}; player.setpos y ${d.pos[1].toFixed(0)}; player.setpos z ${(d.pos[2] + 100).toFixed(0)}`)}
       ${btn('Plugin:ID', d.k)}
+      ${plistHas(r.k) ? `<button data-plist-remove="${esc(r.k)}" title="Take it out of the disable list">✓ in disable list (remove)</button>`
+        : `<button data-plist-add="${esc(r.k)}" title="Add to the disable list">+ disable list</button>`}
     </div>
     <table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <h4>Who placed and edited it</h4>
     <table class="chain">${chain}</table>
     ${clips.length ? `<h4>Clips into (depth, game units)</h4><div class="note">mesh: measured on the real shapes (yellow points: where they cross) · box: bounds only · pending: mesh check not done yet</div><div class="list">${clipList}</div>` : ''}
+    ${fineList ? `<h4>Marked fine (hidden)</h4><div class="list">${fineList}</div>` : ''}
     ${r.multimove ? `<h4>Moved by</h4><div>${r.moved.map(pluginName).map(esc).join(' → ')}</div>` : ''}
   `);
 }
@@ -1060,8 +1597,8 @@ $('list-disabled').onclick = () => {
   for (const [st, title] of Object.entries(groupsOf)) {
     const refs = S.data.refs.filter((r) => r.st === st).sort((a, b) => a.lr - b.lr || a.id.localeCompare(b.id));
     if (!refs.length) continue;
-    html += `<h4>${title} (${refs.length})</h4><div class="list">` + refs.map((r) =>
-      `<div data-key="${esc(r.k)}"><span class="id">${r.id}</span><span>${esc(r.b || r.bt)} <span class="muted">${esc(pluginName(r.lr))}${r.cause ? ' · via ' + esc(r.cause) : ''}</span></span></div>`).join('') + '</div>';
+    html += sec('dis-' + st, title, refs.length, '<div class="list">' + refs.map((r) =>
+      `<div data-key="${esc(r.k)}"><span class="id">${r.id}</span><span>${esc(r.b || r.bt)} <span class="muted">${esc(pluginName(r.lr))}${r.cause ? ' · via ' + esc(r.cause) : ''}</span></span></div>`).join('') + '</div>');
     all.push(...refs.map((r) => line(r, st === 'parent' ? `off via ${r.cause}` : title.toLowerCase())));
   }
   html = html.replace('</div>', `</div><div class="btns">${btn('Copy list', '; Initially disabled in ' + S.data.title + '\n' + all.join('\n'))}</div>`);
@@ -1079,11 +1616,118 @@ $('patch-report').onclick = async () => {
     r = await api(`/api/report?a=${encodeURIComponent(A)}&b=${encodeURIComponent(B)}&depth=${S.prob.depth}`);
   } catch (e) { openPanel(`<h3>Patch effort</h3><div class="err">${esc(e.message)}</div>`); return; }
   renderReport(r);
+  meshCheckReport(r);
   // show the pair's problems in the view
   if (!S.prob.on) { $('prob-on').checked = true; S.prob.on = true; rebuild(); }
 };
 
+// The report's clip candidates come from boxes; check them on the real meshes (in a worker of their
+// own), drop pairs whose shapes don't cross or that are marked fine, then count hubs and the score again.
+const reportWorker = new Worker(new URL('./clipworker.js', import.meta.url), { type: 'module' });
+const reportSent = new Set();
+let reportToken = 0;
+
+function placeMatrix(x, origin) {
+  const R = x.r, s = x.s;
+  return [R[0] * s, R[3] * s, R[6] * s, 0, R[1] * s, R[4] * s, R[7] * s, 0, R[2] * s, R[5] * s, R[8] * s, 0,
+    x.pos[0] - origin[0], x.pos[1] - origin[1], x.pos[2] - origin[2], 1];   // column-major, as Matrix4.elements
+}
+
+function clipGroups(clips, hubMin) {   // as Report.clip_groups on the server
+  const real = clips.filter((c) => !c.natural && (c.sev ?? MEDIUM) >= MEDIUM);   // low severity: listed, not scored
+  const partners = new Map(), info = new Map();
+  for (const c of real) for (const side of ['a', 'b']) {
+    partners.set(c[side].k, (partners.get(c[side].k) || 0) + 1);
+    info.set(c[side].k, [side, c[side]]);
+  }
+  const hubs = [...partners.keys()].filter((k) => partners.get(k) >= hubMin).sort((x, y) => partners.get(y) - partners.get(x));
+  const out = hubs.map((k) => {
+    const [side, ref] = info.get(k);
+    const mine = real.filter((c) => c[side].k === k);
+    return { ...ref, side, partners: mine.length, deepest: Math.max(...mine.map((c) => c.depth)) };
+  });
+  const hubSet = new Set(hubs);
+  return [out, real.filter((c) => !hubSet.has(c.a.k) && !hubSet.has(c.b.k))];
+}
+
+function reportFine(c) {   // marked fine, and neither side has moved or changed since
+  const m = S.reviewed?.[pairKey(c.a.k, c.b.k)];
+  return !!m && [c.a, c.b].every((x) => m.refs?.[x.k] && m.refs[x.k].base === x.base && samePos(m.refs[x.k].pos, x.pos));
+}
+
+async function meshCheckReport(r) {
+  const token = ++reportToken;
+  const todo = r.clips.filter((c) => !c.natural && c.a.m && c.b.m);
+  const want = [...new Set(todo.flatMap((c) => [c.a.m, c.b.m]))].filter((m) => !meshGeo.has(m) && !meshMissing.has(m));
+  r.mesh = { state: 'loading', total: todo.length };
+  renderReport(r);
+  if (want.length && (await fetchModels(want, () => token === reportToken)) === null) return;
+  if (token !== reportToken) return;
+  const pairs = [], models = {};
+  for (const c of todo) {
+    const ga = meshGeo.get(c.a.m), gb = meshGeo.get(c.b.m);
+    if (!ga || !gb) { c.check = ga === null || gb === null ? { n: 0, d: 0 } : null; continue; }   // nothing visible / not found
+    for (const [path, g] of [[c.a.m, ga], [c.b.m, gb]]) {
+      if (!reportSent.has(path)) { models[path] = { pos: g.attributes.position.array, idx: g.index.array }; reportSent.add(path); }
+    }
+    pairs.push([pairKey(c.a.k, c.b.k), c.a.k, c.a.m, placeMatrix(c.a, c.a.pos), c.b.k, c.b.m, placeMatrix(c.b, c.a.pos)]);
+  }
+  if (Object.keys(models).length) reportWorker.postMessage({ type: 'models', models });
+  r.mesh.state = 'checking';
+  renderReport(r);
+  const results = new Map();
+  await new Promise((done) => {
+    reportWorker.onmessage = (e) => {
+      if (e.data.token !== token) return;
+      if (e.data.type === 'results') for (const [pk, n, d] of e.data.items) results.set(pk, { n, d });
+      else done();
+    };
+    if (pairs.length) reportWorker.postMessage({ type: 'check', token, pairs });
+    else done();
+  });
+  if (token !== reportToken) return;
+  // keep: no mesh for a side (box), or shapes that cross at least as deep as the report's depth
+  const depth = r.depth || S.prob.depth;
+  let crossing = 0, fine = 0;
+  const kept = r.clips.filter((c) => {
+    if (c.natural) return true;
+    const res = c.check !== undefined ? c.check : results.get(pairKey(c.a.k, c.b.k));
+    if (res) {
+      if (!res.n || res.d < depth) return false;
+      crossing++;
+      c.depth = Math.round(res.d);
+      c.src = 'mesh';
+      if (c.a.cls) c.sev = clipSeverity(c.a.cls, c.b.cls, c.depth, c.a.size, c.b.size, c.a.door || c.b.door);
+    } else c.src = 'box';
+    if (reportFine(c)) { fine++; return false; }
+    return true;
+  });
+  r.mesh = { state: 'done', total: todo.length, crossing, fine, boxClips: r.clips.filter((c) => !c.natural).length };
+  r.clips = kept.sort((x, y) => (x.natural - y.natural) || (y.depth - x.depth));
+  const [hubs, rest] = clipGroups(r.clips, r.summary.hub_min || 6);
+  r.clip_hubs = hubs;
+  const s = r.summary;
+  for (const i of s.items) {
+    if (i.key === 'hubs') i.n = hubs.length;
+    if (i.key === 'clips') { i.n = rest.length; i.what = 'other clips between their objects (not rocks/trees)'; }
+  }
+  s.score = s.items.reduce((a, i) => a + i.n * i.weight, 0);
+  s.size = (s.sizes || [[10, 'small'], [40, 'medium'], [1e9, 'large']]).find(([limit]) => s.score < limit)[1];
+  renderReport(r);
+}
+
+function meshNote(r) {
+  const m = r.mesh;
+  if (!m) return 'Clips: box candidates.';
+  if (m.state === 'loading') return `Loading meshes to check ${m.total} box clips…`;
+  if (m.state === 'checking') return `Checking ${m.total} box clips on the real meshes…`;
+  return `Clips checked on the real meshes: ${m.crossing} of ${m.total} cross at depth ${r.depth || S.prob.depth}+` +
+    (m.fine ? `; ${m.fine} marked fine left out` : '') + '. Score and lists count those.';
+}
+
 function renderReport(r) {
+  // later updates only while the report is still what the panel shows
+  if (r.mesh && ($('panel').hidden || $('panel-body').querySelector('h3')?.textContent !== 'Patch effort')) return;
   const A = r.a.name, B = r.b.name, s = r.summary;
   const refRow = (x, extra) => `<div data-ref="${esc(x.k)}"><span class="id">${x.id}</span><span>${esc(x.base || '')}</span>${extra ? `<span class="d">${extra}</span>` : ''}</div>`;
   const sizeColor = { small: '#1f4d2b', medium: '#5a3d10', large: '#7a1c1c' }[s.size];
@@ -1095,7 +1739,7 @@ function renderReport(r) {
   const hubs = r.clip_hubs.map((h) => refRow(h, `${h.partners} objects · ${esc(h.side === 'a' ? A : B)}`)).join('');
   const hubKeys = new Set(r.clip_hubs.map((h) => h.k));
   const rest = r.clips.filter((c) => !c.natural && !hubKeys.has(c.a.k) && !hubKeys.has(c.b.k));
-  const clipRows = rest.map((c) => `<div data-ref="${esc(c.a.k)}"><span class="id">${c.a.id}</span><span>${esc(c.a.base)} × ${esc(c.b.base)} <span class="muted">${c.b.id}</span></span><span class="d">${c.depth}</span></div>`).join('');
+  const clipRows = rest.sort((x, y) => (y.sev || 0) - (x.sev || 0) || y.depth - x.depth).map((c) => `<div data-ref="${esc(c.a.k)}"><span class="id">${c.a.id}</span><span>${c.sev ? sevChip(c.sev) + ' ' : ''}${esc(c.a.base)} × ${esc(c.b.base)} <span class="muted">${c.b.id}</span></span><span class="d">${c.depth}${c.src ? ` <span class="muted">${c.src}</span>` : ''}</span></div>`).join('');
   const areas = r.areas.map((x) => `<div data-at="${x.at}" data-radius="${x.radius}"><span>${esc(x.world_edid)} at ${x.at}</span><span class="d">${x.cells.length} cells · ${x.clips} clips</span></div>`).join('');
   const terr = r.terrain.map((t) => `<div data-at="${(t.cell[0] + 0.5) * 4096},${(t.cell[1] + 0.5) * 4096}"><span class="id">${t.cell.join(',')}</span><span>${esc(t.edid)} <span class="muted">wins ${esc(t.winner)} · ${esc(A)}: ${esc(t.a.join(', '))} · ${esc(B)}: ${esc(t.b.join(', '))}</span></span></div>`).join('');
   const nav = r.navmesh.map((n) => `<div data-at="${(n.cell[0] + 0.5) * 4096},${(n.cell[1] + 0.5) * 4096}"><span class="id">${n.cell.join(',')}</span><span class="muted">${esc(A)}: ${n.a.new} new, ${n.a.edited} edited · ${esc(B)}: ${n.b.new} new, ${n.b.edited} edited</span></div>`).join('');
@@ -1105,14 +1749,16 @@ function renderReport(r) {
     <div>${esc(A)} <span class="muted">[${r.a.loid}]</span> + ${esc(B)} <span class="muted">[${r.b.loid}], loads later</span></div>
     <div style="margin:8px 0"><span class="badge" style="background:${sizeColor};font-size:13px">${s.size.toUpperCase()}</span> <span class="muted">score ${s.score} · ${r.seconds}s</span></div>
     <table>${items}</table>
+    <div class="note" style="margin-top:6px">${meshNote(r)}</div>
     <div class="note" style="margin-top:6px">${s.shared} records both edit (${s.patched} patched, ${s.fine} fine) · ${s.clips_natural} more clips with rocks/trees · ${s.floating} floating</div>
-    <div class="btns">${btn('Copy report', r.text)}</div>
+    <div class="btns">${btn('Copy report', (r.mesh?.state === 'done' ? `${meshNote(r)}\nScore with mesh clips: ${s.score} (${s.size}); the lines below count box clips.\n\n` : '') + r.text)}</div>
     <h4>Existing patches</h4>${patches}
     ${r.touching.length ? `<h4>Other plugins editing their refs where they meet</h4>${r.touching.map((t) => `<div>${esc(t.name)} <span class="muted">[${t.loid}] · ${t.a} of ${esc(A)}'s, ${t.b} of ${esc(B)}'s</span></div>`).join('')}` : ''}
     <h4>Areas (${r.areas.length})</h4><div class="list">${areas || '<div class="muted">they never meet</div>'}</div>
     ${conflicts.length ? `<h4>Conflicts: records both edit (${conflicts.length})</h4><div class="list">${conflicts.map(shared).join('')}</div>` : ''}
     ${hubs ? `<h4>Big objects overlapping many (${r.clip_hubs.length})</h4><div class="list">${hubs}</div>` : ''}
-    ${clipRows ? `<h4>Other clip candidates (${rest.length})</h4><div class="list">${clipRows}</div>` : ''}
+    ${clipRows ? `<h4>Other ${r.mesh?.state === 'done' ? 'clips' : 'clip candidates'} (${rest.length})</h4><div class="list">${clipRows}</div>` : ''}
+    ${(r.ground || []).length ? `<h4>Ground changed under the other's objects (${r.ground.length})</h4><div class="note">One plugin's object hangs in the air or is buried because the other changed the terrain after it. Rocks and trees last, not scored.</div><div class="list">${r.ground.map((g) => refRow(g, `${g.lift >= g.sink ? `hangs ${g.lift}` : `sunk ${g.sink}`} · ${esc(g.by)} ${g.change > 0 ? '+' : ''}${g.change}${g.natural ? ' · natural' : ''}`)).join('')}</div>` : ''}
     ${terr ? `<h4>Terrain both edit (${r.terrain.length})</h4><div class="list">${terr}</div>` : ''}
     ${nav ? `<h4>Navmesh in the same cells (${r.navmesh.length})</h4><div class="list">${nav}</div>` : ''}
     ${other.length ? `<h4>Shared records already patched or fine (${other.length})</h4><div class="list">${other.map(shared).join('')}</div>` : ''}
@@ -1122,31 +1768,144 @@ function renderReport(r) {
 $('list-problems').onclick = () => {
   const shown = S.data.refs.filter((r) => drawMode(r));
   const seen = new Set(), pairs = [];
-  for (const r of shown) for (const [k, d, src] of clipPairs(r)) {
+  for (const r of shown) for (const [k, d, src, , sev] of clipPairs(r)) {
     const key = [r.k, k].sort().join('|');
     if (seen.has(key)) continue;
     seen.add(key);
-    pairs.push([d, r, S.byKey.get(k), src]);
+    pairs.push([d, r, S.byKey.get(k), src, sev]);
   }
-  pairs.sort((a, b) => b[0] - a[0]);
-  const floats = shown.filter((r) => r.float).sort((a, b) => b.float - a.float);
-  const multi = shown.filter((r) => r.multimove);
+  pairs.sort((a, b) => b[4] - a[4] || b[0] - a[0]);
+  const fineShown = [];
+  if (S.prob.hideFine) {
+    for (const r of shown) for (const [k, m] of hiddenFine(r)) if (r.k < k) fineShown.push([r, S.byKey.get(k), m]);
+  }
+  const floats = shown.filter((r) => r.float && floatSev(r) >= S.prob.sev).sort((a, b) => floatSev(b) - floatSev(a) || b.float - a.float);
+  const grounds = shown.filter((r) => r.ground && groundSev(r) >= S.prob.sev)
+    .sort((a, b) => groundSev(b) - groundSev(a) || Math.max(b.ground.lift, b.ground.sink) - Math.max(a.ground.lift, a.ground.sink));
+  const multi = MULTI_SEV >= S.prob.sev ? shown.filter((r) => r.multimove) : [];
   const row = (r, extra) => `<div data-key="${esc(r.k)}"><span class="id">${r.id}</span><span>${esc(r.b || r.bt)} <span class="muted">${esc(pluginName(r.lr))}</span></span>${extra ? `<span class="d">${extra}</span>` : ''}</div>`;
   const text = [
-    ...pairs.map(([d, a, b, src]) => `${line(a)}  x  ${line(b)}  depth ${d} (${src})`),
+    ...pairs.map(([d, a, b, src, sev]) => `[${SEV_NAMES[sev]}] ${line(a)}  x  ${line(b)}  depth ${d} (${src})`),
+    ...grounds.map((r) => line(r, groundText(r, false))),
     ...floats.map((r) => line(r, `floats ${r.float}`)),
     ...multi.map((r) => line(r, 'moved by ' + r.moved.map(pluginName).join(', '))),
   ];
-  openPanel(`<h3>Problems</h3><div class="note">Among the refs shown, with the current clip filters. Depth source: mesh = measured on the real shapes; box = bounds only, a candidate; pending = mesh check still running.</div>
+  openPanel(`<h3>Problems</h3><div class="note">Among the refs shown, with the current clip filters and severity (${S.prob.sev === HIGH ? 'high only' : S.prob.sev === MEDIUM ? 'medium and high' : 'all'}), most severe first. Depth source: mesh = measured on the real shapes; box = bounds only, a candidate; pending = mesh check still running.</div>
     <div class="btns">${btn('Copy list', text.join('\n'))}</div>
-    <h4>Clipping pairs (${pairs.length})</h4><div class="list">${pairs.slice(0, 400).map(([d, a, b, src]) =>
-      `<div data-key="${esc(a.k)}"><span class="id">${a.id}</span><span>${esc(a.b)} <span class="muted">${esc(pluginName(a.lr))}</span> × ${esc(b.b)} <span class="muted">${esc(pluginName(b.lr))}</span></span><span class="d">${d} <span class="muted">${src}</span></span></div>`).join('')}</div>
-    <h4>Floating (${floats.length})</h4><div class="list">${floats.map((r) => row(r, r.float)).join('')}</div>
-    <h4>Moved by 2+ plugins (${multi.length})</h4><div class="list">${multi.map((r) => row(r, r.moved.map(pluginName).join(' → '))).join('')}</div>`);
+    ${sec('clips', 'Clipping pairs', pairs.length, `<div class="list">${pairs.slice(0, 400).map(([d, a, b, src, sev]) =>
+      `<div data-key="${esc(a.k)}"><span class="id">${a.id}</span><span>${sevChip(sev)} ${esc(a.b)} <span class="muted">${esc(pluginName(a.lr))}</span> × ${esc(b.b)} <span class="muted">${esc(pluginName(b.lr))}</span></span><span class="d">${d} <span class="muted">${src}</span>${fineMark(a, b) === 'fine' ? unfineBtn(a.k, b.k) : fineBtn(a.k, b.k)}</span></div>`).join('')}</div>`, sevCounts(pairs.map((x) => x[4])))}
+    ${fineShown.length ? sec('fine', 'Marked fine, hidden', fineShown.length, `<div class="list">${fineShown.map(([a, b, m]) =>
+      `<div data-key="${esc(a.k)}"><span class="id">${a.id}</span><span>${esc(a.b)} × ${esc(b.b)} <span class="muted">${esc(m.at || '')}</span></span><span class="d">${unfineBtn(a.k, b.k)}</span></div>`).join('')}</div>`) : ''}
+    ${sec('ground', 'Ground changed by a later mod', grounds.length, `<div class="note">The ground under it moved after the plugin that put it there. The plugin named is the one whose terrain did it.</div><div class="list">${grounds.map((r) => row(r, `${sevChip(groundSev(r))} ${groundShort(r)} · ${r.ground.by.map(([i, d]) => `${esc(pluginName(i))} ${d > 0 ? '+' : ''}${d}`).join(', ')}`)).join('')}</div>`, sevCounts(grounds.map(groundSev)))}
+    ${sec('float', 'Floating', floats.length, `<div class="list">${floats.map((r) => row(r, `${sevChip(floatSev(r))} ${r.float}`)).join('')}</div>`, sevCounts(floats.map(floatSev)))}
+    ${sec('multi', 'Moved by 2+ plugins', multi.length, `<div class="list">${multi.map((r) => row(r, r.moved.map(pluginName).join(' → '))).join('')}</div>`, sevCounts(multi.map(() => MULTI_SEV)))}`);
 };
 
+// ---- the disable list -----------------------------------------------------------------------------------------
+const PLIST_COLOR = new THREE.Color('#ff4fd8');
+const plistHas = (k) => S.plist.items.some((i) => i.k === k);
+
+function plistItem(r) {
+  return {
+    k: r.k, id: r.id, b: r.b || r.bt, bt: r.bt, w: pluginName(r.w), st: r.st,
+    pos: r.pos.map((x) => Math.round(x)), grid: [Math.floor(r.pos[0] / 4096), Math.floor(r.pos[1] / 4096)],
+    space: S.data.space?.edid || S.data.space?.label || '',
+  };
+}
+
+async function plistChange(body) {
+  let res;
+  try {
+    res = await api('/api/picklist', { method: 'POST', body: JSON.stringify(body) });
+  } catch (e) { status(e.message, true); return; }
+  setPlist(res);
+  if (res.note) status('disable list: ' + res.note);
+}
+
+function plistAdd(refs) {
+  // already off at the start: nothing for a patch to do
+  const off = refs.filter((r) => r.st && r.st !== 'enabled');
+  const on = refs.filter((r) => !off.includes(r));
+  if (!on.length) { status(`not added: ${off.length === 1 ? 'it is' : 'they are'} already disabled at start`, true); return; }
+  plistChange({ add: on.map(plistItem) }).then(() => {
+    if (off.length) status(`disable list: added ${on.length}; skipped ${off.length} already disabled at start`);
+  });
+}
+
+function setPlist(res) {
+  S.plist.items = res.items || [];
+  S.plist.undo = res.undo || 0;
+  renderPlist();
+  buildSelection();
+  // the details card's add / remove button
+  if (S.selected && !$('details').hidden) {
+    const b = $('details-body').querySelector('[data-plist-add],[data-plist-remove]');
+    if (b) {
+      const has = plistHas(S.selected.k);
+      b.outerHTML = has ? `<button data-plist-remove="${esc(S.selected.k)}" title="Take it out of the disable list">✓ in disable list (remove)</button>`
+        : `<button data-plist-add="${esc(S.selected.k)}" title="Add to the disable list">+ disable list</button>`;
+    }
+  }
+}
+
+function updatePickCount() {
+  const n = [...S.picked].filter((k) => S.byKey.has(k)).length;
+  $('pl-add').textContent = n ? `Add selected (${n})` : 'Add selected';
+  $('pl-add').disabled = !n;
+}
+
+function renderPlist() {
+  const items = S.plist.items;
+  $('pl-n').textContent = items.length ? `(${items.length})` : '';
+  $('pl-undo').disabled = !S.plist.undo;
+  $('plist').classList.toggle('open', S.plist.open);
+  $('pl-body').hidden = !S.plist.open;
+  $('pl-select').disabled = !items.some((i) => S.byKey.has(i.k));
+  $('pl-copy').disabled = $('pl-clear').disabled = !items.length;
+  if (!S.plist.open) return;
+  if (!items.length) {
+    $('pl-rows').innerHTML = '<div class="empty">Empty. Select objects (shift-click for more), then <b>Add selected</b>. The list is saved for this profile and stays until you change it.</div>';
+    return;
+  }
+  const byW = new Map();
+  for (const i of items) byW.set(i.w, (byW.get(i.w) || []).concat([i]));
+  $('pl-rows').innerHTML = [...byW].map(([w, list]) => `<div class="grp">${esc(w)} (${list.length})</div>` + list.map((i) => {
+    const here = S.byKey.get(i.k);
+    const where = here ? '' : ` <span class="muted">· ${esc(i.space || '')} ${i.grid ? i.grid.join(',') : ''}</span>`;
+    return `<div class="it${here ? '' : ' away'}" data-pl="${esc(i.k)}" title="${esc(i.k)}${here ? '' : ' (not in this scene: click to load around it)'}"><span class="id">${esc(here ? here.id : i.id)}</span><span class="b">${esc(i.b)}${where}</span><button class="x" data-pl-x="${esc(i.k)}" title="Remove from the list">×</button></div>`;
+  }).join('')).join('');
+}
+
+$('pl-toggle').onclick = () => { S.plist.open = !S.plist.open; renderPlist(); };
+$('pl-add').onclick = () => {
+  const refs = [...S.picked].map((k) => S.byKey.get(k)).filter(Boolean);
+  if (refs.length) { plistAdd(refs); S.plist.open = true; renderPlist(); }
+};
+$('pl-undo').onclick = () => plistChange({ undo: true });
+$('pl-clear').onclick = () => { if (confirm(`Empty the disable list (${S.plist.items.length})? Undo brings it back.`)) plistChange({ clear: true }); };
+$('pl-show').onchange = (e) => { S.plist.show = e.target.checked; buildSelection(); };
+$('pl-select').onclick = () => {
+  const here = S.plist.items.map((i) => S.byKey.get(i.k)).filter(Boolean);
+  if (!here.length) return;
+  S.picked = new Set(here.map((r) => r.k));
+  select(here[here.length - 1], { keep: true });
+};
+$('pl-copy').onclick = (e) => copy(S.plist.items.map((i) => `${i.k} ; ${i.b} · ${i.w}${i.grid ? ' · ' + (i.space || '') + ' ' + i.grid.join(',') : ''}`).join('\n'), e.target);
+$('pl-rows').addEventListener('click', (e) => {
+  const x = e.target.closest('[data-pl-x]');
+  if (x) { plistChange({ remove: [x.dataset.plX] }); return; }
+  const row = e.target.closest('[data-pl]');
+  if (!row) return;
+  const r = S.byKey.get(row.dataset.pl);
+  if (r) { pushBack(); select(r); focusRef(r); }
+  else loadScene({ ref: row.dataset.pl, radius: $('radius').value }, { select: row.dataset.pl });
+});
+async function loadPlist() {
+  try { setPlist(await api('/api/picklist')); } catch (e) { status(e.message, true); }
+}
+
 // for the headless test driver and the browser console
-window.wv = { S, meshClip, meshOf, placed, checkPair, clipPairs };
+window.wv = { S, meshClip, meshOf, placed, checkPair, clipPairs, selectNav, select, focusRef, goBack, togglePick, pickMany, plistChange };
 
 // ---- controls ------------------------------------------------------------------------------------------------
 document.querySelectorAll('input[name=color]').forEach((el) => el.addEventListener('change', () => {
@@ -1166,12 +1925,42 @@ $('dis-hide-all').onchange = (e) => { S.dis.hideAll = e.target.checked; $('dis-s
 $('box-opacity').oninput = (e) => { S.boxOpacity = +e.target.value; rebuild(); };
 $('shape-mode').onchange = (e) => { S.shape = e.target.value; rebuild(); loadMeshes(); };
 $('nat-mode').onchange = (e) => { S.nat = e.target.value; rebuild(); };
-$('dis-ghost').onchange = (e) => { S.dis.ghost = e.target.checked; rebuild(); };
+$('plant-mode').onchange = (e) => { S.plant = e.target.value; rebuild(); };
+$('ck-colors').onchange = (e) => { S.ckColors = e.target.checked; rebuild(); };
+$('dis-ghost').onchange =(e) => { S.dis.ghost = e.target.checked; rebuild(); };
 $('prob-on').onchange = (e) => { S.prob.on = e.target.checked; rebuild(); };
 document.querySelectorAll('[data-prob]').forEach((el) => el.addEventListener('change', () => { S.prob[el.dataset.prob] = el.checked; rebuild(); }));
+$('prob-sev').onchange = (e) => { S.prob.sev = +e.target.value; rebuild(); };
 $('clip-depth').oninput = (e) => { S.prob.depth = +e.target.value; $('clip-depth-v').textContent = e.target.value; rebuild(); };
 $('clip-nat').onchange = (e) => { S.prob.nat = e.target.checked; rebuild(); };
 $('clip-mesh').onchange = (e) => { S.prob.mesh = e.target.checked; rebuild(); runMeshClips(); };
+$('nav-on').onchange = (e) => { S.nav.on = e.target.checked; buildNavmesh(); invalidate(); };
+$('nav-buried').onchange = (e) => { S.nav.buried = e.target.checked; buildNavmesh(); invalidate(); };
+$('nav-overlap').onchange = (e) => { S.nav.overlap = e.target.checked; buildNavmesh(); invalidate(); };
+$('list-nav').onclick = () => {
+  if (!S.nav.on) { $('nav-on').checked = true; S.nav.on = true; buildNavmesh(); }
+  const navs = S.data.navmeshes;
+  const row = (n, extra) => `<div data-nav="${esc(n.k)}"><span class="id">${n.id}</span><span>${esc(pluginName(n.p))}${n.w !== n.p ? ` <span class="muted">won by ${esc(pluginName(n.w))}</span>` : ''}${n.cell ? ` <span class="muted">· ${n.cell.join(',')}</span>` : ''}</span><span class="d">${extra}</span></div>`;
+  const partly = navs.filter((n) => n.buried.length && !navSunk(n)).sort((a, b) => b.buried.length - a.buried.length);
+  const sunk = navs.filter(navSunk);
+  const over = navs.filter((n) => n.overlap_tris.length).sort((a, b) => b.overlap_tris.length - a.overlap_tris.length);
+  const byPlugin = new Map();
+  for (const n of navs) { const k = pluginName(n.p); byPlugin.set(k, (byPlugin.get(k) || []).concat([n])); }
+  const plugins = [...byPlugin].sort((a, b) => b[1].length - a[1].length).map(([name, list]) => {
+    const edited = list.filter((n) => n.w !== n.p).length;
+    return `<div><span>${esc(name)}</span><span class="d">${list.length}${edited ? ` · ${edited} won by others` : ''}</span></div>`;
+  }).join('');
+  const added = navs.filter((n) => !S.data.plugins[n.p].vanilla);
+  const editedVanilla = navs.filter((n) => S.data.plugins[n.p].vanilla && !S.data.plugins[n.w].vanilla);
+  openPanel(`<h3>Navmesh</h3>
+    <div class="note">${navs.length} navmeshes in this area: ${added.length} added by mods, ${editedVanilla.length} vanilla ones a mod edits. The CK shows only the loaded result; this shows which plugin each comes from.</div>
+    ${partly.length ? sec('nav-partly', 'Partly under the terrain', partly.length, `<div class="note">Triangles more than 16 units under the ground: unreachable, often after a landscape change.</div><div class="list">${partly.map((n) => row(n, `${n.buried.length} of ${n.t.length / 3}`)).join('')}</div>`) : ''}
+    ${over.length ? sec('nav-over', 'On top of another navmesh', over.length, `<div class="list">${over.map((n) => row(n, `${n.overlap_tris.length} tris`)).join('')}</div>`) : ''}
+    ${sunk.length ? sec('nav-sunk', 'Sunk entirely', sunk.length, `<div class="note">All of it under the terrain: usually done on purpose, to retire a navmesh without deleting it.</div><div class="list">${sunk.map((n) => row(n, `${n.t.length / 3} tris`)).join('')}</div>`) : ''}
+    ${sec('nav-by', 'Added by', byPlugin.size, `<div class="list">${plugins}</div>`)}
+    ${sec('nav-mods', "Mods' navmeshes and edits", added.length + editedVanilla.length, `<div class="list">${added.concat(editedVanilla).map((n) => row(n, `${n.t.length / 3} tris`)).join('')}</div>`)}`);
+};
+$('clip-hide-fine').onchange = (e) => { S.prob.hideFine = e.target.checked; rebuild(); };
 $('clip-a').onchange = (e) => { S.prob.a = +e.target.value; rebuild(); };
 $('clip-b').onchange = (e) => { S.prob.b = +e.target.value; rebuild(); };
 $('show-terrain').onchange = (e) => { S.terrain.on = e.target.checked; groups.terrain.visible = e.target.checked; };
@@ -1191,15 +1980,68 @@ $('load-here').onclick = () => {
   const t = controls.target;
   loadScene({ at: `${Math.round(t.x + O.x)},${Math.round(t.y + O.y)}`, radius: $('radius').value, world: S.params.world, cell: S.params.cell });
 };
-$('reload').onclick = async () => {
-  status('re-reading the load order…');
+// re-read the load order and rebuild the same scene; auto: after a save, with what changed
+let reloading = false;
+async function reloadLoadOrder(auto = null) {
+  if (reloading) return;
+  reloading = true;
+  status(auto ? `${auto} changed: re-reading…` : 're-reading the load order…');
   try {
-    await api('/api/reload', { method: 'POST' });
-  } catch (e) { status(e.message, true); return; }
-  const sel = S.selected?.k;
-  await loadScene({ ...S.params, radius: $('radius').value }, { keepCamera: true });
-  if (sel && S.byKey.get(sel)) select(S.byKey.get(sel));
+    await api('/api/reload' + (auto ? '?auto=1' : ''), { method: 'POST' });
+    S.reviewed = null;   // marks are kept per profile
+    loadProfiles();
+    const sel = S.selected?.k;
+    const report = !$('panel').hidden && $('panel-body').querySelector('h3')?.textContent === 'Patch effort' ? $('panel-body').innerHTML : null;
+    await loadScene({ ...S.params, radius: $('radius').value }, { keepCamera: true, keepPanel: report });
+    if (sel && S.byKey.get(sel) && !report) select(S.byKey.get(sel));
+    if (auto) status(`rebuilt after ${auto} changed (${new Date().toLocaleTimeString()})`);
+  } catch (e) {
+    status(e.message, true);
+  } finally {
+    reloading = false;
+  }
+}
+$('reload').onclick = () => reloadLoadOrder();
+
+// MO2 profile: follow MO2's selection, or a fixed one
+async function loadProfiles() {
+  let p;
+  try { p = await api('/api/profiles'); } catch { return; }
+  $('profile').innerHTML = `<option value="">follow MO2${p.mo2 ? ` (${esc(p.mo2)})` : ''}</option>` +
+    p.profiles.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  $('profile').value = p.follow ? '' : p.current;
+}
+$('profile').onchange = async (e) => {
+  if (reloading) return;
+  const v = e.target.value;
+  reloading = true;
+  status(v ? `switching to profile ${v}…` : 'following the profile selected in MO2…');
+  try {
+    await api('/api/profile', { method: 'POST', body: JSON.stringify(v ? { profile: v } : { follow: true }) });
+    S.reviewed = null;
+    const sel = S.selected?.k;
+    await loadScene({ ...S.params, radius: $('radius').value }, { keepCamera: true });
+    if (sel && S.byKey.get(sel)) select(S.byKey.get(sel));
+  } catch (err) {
+    status(err.message, true);
+  } finally {
+    reloading = false;
+    loadProfiles();
+  }
 };
+loadProfiles();
+
+// watch for saved plugins: the server compares file sizes and times with when it read them
+setInterval(async () => {
+  if (!$('auto-reload').checked || !S.data || reloading || document.hidden) return;
+  let c;
+  try { c = await api('/api/changes'); } catch { return; }
+  if (!c.plugins.length && !c.profile && !c.switch) return;
+  if (c.settling && !c.switch) { status('a plugin is being saved…'); return; }   // wait until the file is complete
+  const what = c.switch ? `MO2's profile (now ${c.switch})` :
+    c.plugins.length ? (c.plugins.length > 3 ? `${c.plugins.length} plugins` : c.plugins.join(', ')) : 'the MO2 profile';
+  reloadLoadOrder(what);
+}, 2500);
 
 $('search-form').onsubmit = async (e) => {
   e.preventDefault();

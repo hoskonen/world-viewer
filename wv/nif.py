@@ -90,8 +90,9 @@ def _compose(parent, local):
     return r, t, ps * ls
 
 
-def read(data):
-    """(positions [x, y, z, ...], triangles [a, b, c, ...]) of the visible geometry."""
+def read(data, editor=False):
+    """(positions [x, y, z, ...], triangles [a, b, c, ...]) of the visible geometry. editor: also the
+    editor-only marker geometry, for marker meshes the CK draws (marker_idle.nif, markerxheading.nif)."""
     nif = _Nif(data)
     pos, tris = [], []
     if not nif.blocks:
@@ -106,7 +107,8 @@ def read(data):
         if typ not in NODE_TYPES and typ not in TRI_SHAPES and typ not in OLD_SHAPES:
             return
         name, flags, t, r, s, i = nif.av(start)
-        if flags & 1 or any(w in name.lower() for w in SKIP_NAMES):
+        skip = ("collision",) if editor else SKIP_NAMES
+        if (flags & 1 and not editor) or any(w in name.lower() for w in skip):
             return  # hidden, or an editor-only marker
         here = xf if root else _compose(xf, (r, t, s))
         if typ in NODE_TYPES:

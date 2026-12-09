@@ -87,6 +87,51 @@
       "group": "test"
     },
     {
+      "label": "World viewer: auto-reload tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_autoreload.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: disable list tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_picklist.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: severity tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_severity.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: ground tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_ground.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "World viewer: navmesh tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_navmesh.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
       "label": "World viewer: report tests",
       "type": "process",
       "command": "python",

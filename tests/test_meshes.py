@@ -89,6 +89,28 @@ ok(all(r["kind"] == "fx" for r in trig), f"activators without a model are volume
 shield = w.ix.keys_for("ArmorGuardShieldWhiteRun")
 ok(shield and (w.model(shield[0]) or "").endswith(".nif"), f"armour uses its ground model ({w.model(shield[0]) if shield else None})")
 
+# ---- marker meshes the CK draws: editor-only geometry, flag 4 in the batch
+nv, nt, _, src = w.meshes.get("meshes\\markerxheading.nif")
+ok(nt > 0 and src.endswith("; EDITOR"), f"markerxheading.nif is read with its editor geometry ({nt} triangles)")
+nv, nt, _, src = w.meshes.get("meshes\\marker_idle.nif")
+ok(nt > 0, f"marker_idle.nif has a shape ({nt} triangles)")
+blob = w.meshes.batch(["meshes\\markerxheading.nif", "meshes\\clutter\\bucket01.nif"])
+f1 = struct.unpack_from("<III", blob, 0)[2]
+ok(f1 & 4, "a marker mesh is flagged 4 in the batch")
+idle = [r for r in s["refs"] if r["bt"] == "IDLM"]
+ok(idle and all(s["models"][r["m"]] == "meshes\\marker_idle.nif" for r in idle if "m" in r)
+   and sum("m" in r for r in idle) > 0.8 * len(idle), f"idle markers without a model use marker_idle.nif ({len(idle)})")
+
+cw = [r for r in s["refs"] if "m" in r and "\\civilwarmarkers\\" in s["models"][r["m"]]]
+ok(cw and all(r["kind"] == "marker" and r.get("mk") for r in cw),
+   f"Civil War markers count as markers by their marker mesh, and keep the floating check ({len(cw)})")
+perch = [r for r in s["refs"] if r["b"].startswith("DragonPerch")]
+ok(perch and all(r["kind"] == "marker" for r in perch), f"dragon perches are markers ({len(perch)})")
+trees = [r for r in s["refs"] if r["bt"] == "TREE"]
+rocks = [r for r in s["refs"] if r["b"].startswith("RockS0")]
+ok(trees and all(r.get("plant") and r.get("nat") for r in trees) and rocks and not any(r.get("plant") for r in rocks),
+   f"trees are plants ({len(trees)}), rocks are natural but not plants ({len(rocks)})")
+
 part = s["models"][:30]
 w.meshes.batch(part)
 t0 = time.time()

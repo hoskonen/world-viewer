@@ -5,8 +5,10 @@ every object coloured by the mod that placed it. Made for patching area mods tha
 place (ClefJ's Winterhold, Winterhold - Expanded Ruins, Smithy Ruins, Obscure's College…): the CK shows
 the result but not who placed what, and the game shows neither.
 
-It isn't a game renderer. Objects are drawn as their bounding boxes (base `OBND` × scale, rotated), over
-terrain from the winning `LAND` records. Every object has exact IDs to take to the CK or the console.
+![Winterhold in the world viewer, every object coloured by the mod that placed it](https://i.imgur.com/xlf9P7k.jpeg)
+
+It isn't a game renderer. Objects are drawn as their real meshes, or as their bounding boxes (base
+`OBND` × scale, rotated), over terrain from the winning `LAND` records. Every object has exact IDs to take to the CK or the console.
 
 Author: hoskope
 

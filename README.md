@@ -530,6 +530,7 @@ masters for a new patch, and the files read back the way the script reads them.
 - `wv/navmesh.py`: NAVM geometry, and the buried and overlap checks
 - `wv/ground.py`: floating and sunk objects on their meshes, and which plugin's terrain did it
 - `wv/severity.py`, `static/severity.js`: object classes and problem severity (the same rules twice)
+- `wv/markers.py`: what counts as a marker, for drawing, see-through meshes and severity, in one place
 - `wv/reviewed.py`: clips marked fine (`data\reviewed_<profile>.json`)
 - `wv/picklist.py`: the disable list (`data\picklist_<profile>.json`), with undo
 - `wv/userfiles.py`: where your own files go (`data\`, `xedit\lists\`)

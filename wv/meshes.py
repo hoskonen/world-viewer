@@ -15,18 +15,13 @@ import time
 
 from . import nif
 from .assets import Assets, norm
+from .markers import is_ck_marker_mesh
 
 EDITOR = "; EDITOR"      # only editor-marker geometry: a marker mesh
 NOTHING = "; nothing"     # no geometry at all, not even for the editor
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS mesh(
     path TEXT PRIMARY KEY, stamp TEXT, source TEXT, nv INT, nt INT, data BLOB)"""
-
-
-def is_marker_mesh(path):
-    r"""The CK's own marker meshes: meshes\marker*.nif at the top (marker_idle, markerxheading, ...)."""
-    p = norm(path)
-    return p.count("\\") == 1 and p.split("\\")[1].startswith("marker")
 
 
 class Meshes:
@@ -78,7 +73,7 @@ class Meshes:
         for p in paths:
             nv, nt, data, source = self.get(p)
             flags = (1 if nv > 0xFFFF else 0) | (2 if source == "not found" or "unreadable" in source else 0) \
-                | (4 if source.endswith(EDITOR) or is_marker_mesh(p) else 0)
+                | (4 if source.endswith(EDITOR) or is_ck_marker_mesh(norm(p)) else 0)
             out += struct.pack("<III", nv, nt, flags) + data
             tris += nt
         self.log(f"meshes: {len(paths)} models, {tris} triangles, {len(out) // 1024} KB ({time.time() - t0:.1f}s)")

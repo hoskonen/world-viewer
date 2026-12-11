@@ -79,12 +79,26 @@ begin
     end;
 end;
 
+{ s is 1 to 8 hex digits (a line that isn't is skipped, not an error that stops the run) }
+function IsHex(s: string): boolean;
+var i: integer;
+begin
+  Result := (Length(s) > 0) and (Length(s) <= 8);
+  for i := 1 to Length(s) do
+    if Pos(UpperCase(Copy(s, i, 1)), '0123456789ABCDEF') = 0 then Result := False;
+end;
+
 { the record an ID names: Plugin.esp:ID, or a load-order FormID; nil with why set if not found }
 function RecordOf(id: string; var why: string): IInterface;
-var p: integer; f: IInterface; plug: string; v, lofid: cardinal;
+var p: integer; f: IInterface; plug, hex: string; v, lofid: cardinal;
 begin
   Result := nil;
   p := LastColon(id);
+  if p > 0 then hex := Copy(id, p + 1, Length(id)) else hex := id;
+  if not IsHex(hex) then begin
+    why := 'not an ID: expected Plugin.esp:ID or a load-order FormID in hex';
+    Exit;
+  end;
   if p > 0 then begin
     plug := Copy(id, 1, p - 1);
     f := FindFile(plug);
@@ -92,13 +106,13 @@ begin
       why := plug + ' is not loaded';
       Exit;
     end;
-    v := StrToInt('$' + Copy(id, p + 1, Length(id)));
+    v := StrToInt('$' + hex);
     { the plugin's own records: its master count as the file-relative index }
     Result := RecordByFormID(f, (MasterCount(f) shl 24) or v, True);
     if not Assigned(Result) then why := 'record not found in ' + plug;
     Exit;
   end;
-  lofid := StrToInt('$' + id);
+  lofid := StrToInt('$' + hex);
   f := FileByLoadOrder(lofid shr 24);
   if not Assigned(f) then begin
     why := 'no plugin at that load index';

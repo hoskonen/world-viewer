@@ -10,7 +10,9 @@ import struct
 import time
 
 from . import geom
-from .env import (PLAYER, TAMRIEL, VANILLA_LAST_POS, Index, NotFound, config, espfile, esp_cli, generated, placed)
+from .env import (PARKED_Z, PLAYER, TAMRIEL, VANILLA_LAST_POS, Index, NotFound, config, espfile, esp_cli, generated,
+                  placed)
+from . import markers
 from .assets import norm as norm_mesh
 from .meshes import Meshes
 from . import navmesh
@@ -23,22 +25,10 @@ SOLID = {"STAT", "MSTT", "SCOL", "TREE", "FURN", "CONT", "DOOR", "ACTI", "MISC",
          "BOOK", "INGR", "ALCH", "KEYM", "SLGM", "AMMO", "LVLI", "NPC_", "LVLN", "TACT", "MOVABLE"}
 # EditorID fragments of bases that are effects or volumes rather than objects (clip.py's list)
 FX_WORDS = ("fx", "loadscreen", "blackplane", "collision", "trigger", "dust", "mist", "fog", "water", "cloud", "smoke")
-MARKER_WORDS = ("marker",)
+# what counts as a marker: markers.py
 # the CK draws these base types with a marker mesh when they have no model of their own
 EDITOR_MODELS = {"IDLM": "meshes\\marker_idle.nif", "LIGH": "meshes\\marker_light.nif",
                  "SOUN": "meshes\\marker_sound.nif"}
-# Bases that are markers whatever their EditorID says: idle and sound markers, and anything whose model is
-# one of the CK's marker meshes (Civil War spawn and missile markers, dragon perches, impact markers)
-MARKER_TYPES = ("IDLM", "SOUN")
-MARKER_MODEL_DIRS = ("\\markers\\", "\\dragonfurniture\\")
-
-
-def is_marker_model(m):
-    r"""A model the CK draws as a marker: meshes\markers\..., meshes\marker*.nif, dragon perches."""
-    low = m.lower()
-    return any(d in low for d in MARKER_MODEL_DIRS) or low.rsplit("\\", 1)[-1].startswith("marker")
-
-
 # Plants: trees, shrubs, flowers, grass mounds. Shown apart from rocks and drifts ("trees, grass")
 PLANT_TYPES = ("TREE", "FLOR")
 PLANT_WORDS = ("tree", "shrub", "bush", "fern", "plant", "grass", "flower", "thicket", "ivy", "vine", "moss", "mushroom")
@@ -46,7 +36,6 @@ PLANT_WORDS = ("tree", "shrub", "bush", "fern", "plant", "grass", "flower", "thi
 NATURAL_WORDS = ("rock", "cliff", "boulder", "drift", "mountain", "glacier", "iceberg", "shrub", "bush", "fern", "plant")
 CLIP_MIN_DEPTH = 8.0       # game units; shallower overlaps are normal contact
 FLOAT_MIN_GAP = 16.0       # bottom above the highest terrain under it
-PARKED_Z = -20000.0        # xEdit's "undelete and disable" moves refs to z = -30000
 ORIGIN_EPS = 0.5           # position change that counts as a move
 ROT_EPS = 0.002            # radians
 
@@ -158,7 +147,7 @@ class World:
         if keep_meshes:
             keep_meshes.ix = self.ix
         self._scales = {}
-        self._gen = generated()
+        self.gen = generated()
         self.off = frozenset()   # plugins left out of the load order for the current request
         self._states = {}
         self.log(f"load order ready: {len(self.ix.plugins)} plugins ({time.time() - t0:.1f}s)")
@@ -276,7 +265,7 @@ class World:
             ob = self._obnd(vers)
             if w["type"] == "LIGH":
                 kind = "light"
-            elif any(s in low for s in MARKER_WORDS) or ob is None:
+            elif any(s in low for s in markers.KIND_WORDS) or ob is None:
                 kind = "marker"
             elif any(s in low for s in FX_WORDS):
                 kind = "fx"
@@ -405,7 +394,7 @@ class World:
 
     # ---- scenes ----------------------------------------------------------------
     def resolve_area(self, at=None, ref=None, plugin=None, radius=3000.0, world=None, cell=None):
-        """(space, x, y, radius, title) for the ways a scene can be asked for."""
+        """(space, x, y, radius, title, focus key or None) for the ways a scene can be asked for."""
         ix = self.ix
         if ref:
             key = self.parse(ref)
@@ -548,7 +537,7 @@ class World:
                 p = ix.plugins[name]
                 pidx[name] = len(plugins)
                 plugins.append(dict(name=p.name, display=p.display, mod=p.mod, loid=p.loid,
-                                    vanilla=p.pos <= VANILLA_LAST_POS, generated=p.name in self._gen, pos=p.pos))
+                                    vanilla=p.pos <= VANILLA_LAST_POS, generated=p.name in self.gen, pos=p.pos))
             return pidx[name]
 
         refs, boxes = [], {}
@@ -558,7 +547,7 @@ class World:
             key = (w["owner"], w["obj"])
             vers = self.pversions(key)
             box, btype, bedid, obnd, kind = self._box(w)
-            real = [v["plugin"] for v in vers if v["plugin"] not in self._gen]
+            real = [v["plugin"] for v in vers if v["plugin"] not in self.gen]
             last_real = real[-1] if real else vers[-1]["plugin"]
             # who moved it: copies whose position or rotation differs from the copy before
             movers = []
@@ -574,7 +563,7 @@ class World:
                 kind = "fx"   # an activator without a model is a trigger volume
             # a marker by its type or its marker mesh; it keeps the floating and ground checks it had as
             # an object (a spawn point in the air drops its NPCs) but no longer counts in clips
-            marker_mesh = kind == "object" and (btype in MARKER_TYPES or (m and is_marker_model(m)))
+            marker_mesh = kind == "object" and (btype in markers.TYPES or (m and markers.is_marker_model(m)))
             if marker_mesh:
                 kind = "marker"
             s = self.scale(w)
@@ -602,9 +591,9 @@ class World:
             if movers:
                 r["moved"] = [pi(m) for m in movers]
             # who saw the ground: the last plugin that moved it, placed it, or gave its base a new model
-            seen = next((p for p in reversed(movers) if p not in self._gen), vers[0]["plugin"])
+            seen = next((p for p in reversed(movers) if p not in self.gen), vers[0]["plugin"])
             setter = self.model_setter((w["base_owner"], w["base_obj"])) if w["base_owner"] else None
-            if setter and setter not in self._gen and ix.plugins[setter].pos > ix.plugins[seen].pos:
+            if setter and setter not in self.gen and ix.plugins[setter].pos > ix.plugins[seen].pos:
                 seen = setter
             geo[r["k"]] = (pos, s, m, seen)
             refs.append(r)
@@ -668,7 +657,7 @@ class World:
             if not parsed or not parsed[1]:
                 continue
             verts, tris = parsed
-            real = [v["plugin"].name for v in vers if v["plugin"].name not in self._gen]
+            real = [v["plugin"].name for v in vers if v["plugin"].name not in self.gen]
             out.append(dict(k=ix.label(key), id=ix.loid(key), cell=[gx, gy] if gx is not None else None,
                             p=pi(vers[0]["plugin"].name), w=pi(w["plugin"].name), lr=pi(real[-1] if real else w["plugin"].name),
                             eds=[pi(v["plugin"].name) for v in vers[1:]],
@@ -685,7 +674,7 @@ class World:
         for k, (box, r, vers, real) in boxes.items():
             if r["st"] != "enabled" or (r["kind"] not in ("object", "actor") and not r.get("mk")):
                 continue
-            if vers[0]["plugin"] in self._gen:
+            if vers[0]["plugin"] in self.gen:
                 continue   # DynDOLOD's glow-window copies and the like duplicate other refs on purpose
             live.append(k)
             grid.add(k, box)
@@ -768,7 +757,7 @@ class World:
         chain = []
         for i, v in enumerate(vers):
             row = dict(plugin=v["plugin"].display, mod=v["plugin"].mod, loid=v["plugin"].loid,
-                       generated=v["plugin"].name in self._gen)
+                       generated=v["plugin"].name in self.gen)
             pv = next((p for p in pvers if p["plugin"] == v["plugin"].name), None)
             if pv and pv["x"] is not None:
                 row["pos"] = [round(pv["x"], 1), round(pv["y"], 1), round(pv["z"], 1)]
@@ -812,16 +801,16 @@ class World:
         if w["x"] is not None:
             d["grid"] = [int(math.floor(w["x"] / CELL_SIZE)), int(math.floor(w["y"] / CELL_SIZE))]
         if cause != key:
-            d["cause"] = self._ref_brief(cause)
+            d["cause"] = self.ref_brief(cause)
         if w["parent_owner"]:
             pkey = (w["parent_owner"], w["parent_obj"])
             ps, _ = self.start_state(pkey)
-            d["enable_parent"] = dict(self._ref_brief(pkey), opposite=bool(w["opposite"]), state=ps)
+            d["enable_parent"] = dict(self.ref_brief(pkey), opposite=bool(w["opposite"]), state=ps)
         # which plugin decided the start state: the last copy that changed the flag or the parent
         d["state_set_by"] = self._state_setter(pvers)
         return d
 
-    def _ref_brief(self, key):
+    def ref_brief(self, key):
         ix = self.ix
         if key == PLAYER:
             return dict(k=ix.label(key), id=ix.loid(key), base="PlayerRef")
@@ -876,16 +865,20 @@ class World:
                 continue
             rw = ix.winner(key)
             if rw and rw["type"] == "CELL":
-                c = self._cell_center(key)
+                c = self.cell_center(key)
                 if c:
-                    out.append(dict(kind="point", x=c[0], y=c[1], label=f"CELL {rw['edid'] or ''} {ix.label(key)}"))
+                    # its worldspace, from a ref placed in it (None: the page stays in its own)
+                    wrow = ix.db.execute("SELECT world_owner, world_obj FROM placed WHERE cell_owner=? AND cell_obj=? "
+                                         "AND world_owner IS NOT NULL LIMIT 1", key).fetchone()
+                    out.append(dict(kind="point", x=c[0], y=c[1], label=f"CELL {rw['edid'] or ''} {ix.label(key)}",
+                                    world=ix.label(tuple(wrow)) if wrow else None))
                 else:
                     out.append(dict(kind="cell", k=ix.label(key), label=f"interior CELL {rw['edid'] or ''}"))
             elif rw:
                 out.append(dict(kind="record", k=ix.label(key), label=f"{rw['type']} {rw['edid'] or ''} (not placed)"))
         return dict(results=out)
 
-    def _cell_center(self, key):
+    def cell_center(self, key):
         w = self.ix.winner(key)
         if not w:
             return None

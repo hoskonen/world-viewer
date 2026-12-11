@@ -16,12 +16,12 @@ two objects: 10 units into a cup is a lot, into a castle wall it is nothing.
 static/severity.js has the same rules for the page, which re-measures depths on the real meshes;
 tests/test_severity.py checks that both give the same answers.
 """
+from .markers import SEVERITY_TYPES as MARKER_TYPES, SEVERITY_WORDS as MARKER_WORDS   # see markers.py
+
 HIGH, MEDIUM, LOW = 3, 2, 1
 NAMES = {HIGH: "high", MEDIUM: "medium", LOW: "low"}
 
 STRUCTURE_SIZE = 256.0   # a static this big along its longest side is part of the architecture
-MARKER_TYPES = {"IDLM", "SOUN", "TXST", "SPEL", "HAZD", "EXPL", "PROJ", "ASPC", "IDLE"}
-MARKER_WORDS = ("marker", "spawn", "standhere", "missile", "meleewide", "trigger", "xmarker")
 STRUCTURE_TYPES = {"DOOR"}
 # hung on or grown over other things by design: ranks like rocks and trees
 ATTACHED_WORDS = ("icicle", "cobweb", "ivy", "vine", "moss", "banner", "hangingmoss", "roots")

@@ -32,12 +32,20 @@ r = Report(w, ER, CLEFJ).build()
 ok(r["a"]["name"] == CLEFJ and r["b"]["name"] == ER, "A is the plugin that loads first")
 ok(len(r["areas"]) == 1 and r["areas"][0]["world_edid"] == "Tamriel", "they meet in one Tamriel area")
 cell = next((s for s in r["shared"] if s["k"] == "Skyrim.esm:008EC2"), None)
-ok(cell is not None and cell["status"] == "conflict" and "XLCN" in cell["lost_a"], "ClefJ's loses its XLCN on the shared cell")
+# ClefJ's XLCN is lost to ER; since 2026-12-11 the ER + ClefJ's patch wins the cell, so it counts as patched
+want = ("conflict", "patched") if patch_on else ("conflict",)
+ok(cell is not None and cell["status"] in want and "XLCN" in cell["lost_a"],
+   f"ClefJ's loses its XLCN on the shared cell ({cell and cell['status']})")
 hubs = {h["k"]: h for h in r["clip_hubs"]}
 quarter = "ClefJ's Winterhold.esp:01A16D"
-# it overlapped 50+ of ER's objects on 2026-12-08; the ER + ClefJ's patch disables more of them as it grows
-ok(quarter in hubs and hubs[quarter]["partners"] >= r["summary"]["hub_min"],
-   f"WHstonequarter is a big object overlapping many ({hubs.get(quarter, {}).get('partners')})")
+if not patch_on:
+    # it overlapped 50+ of ER's objects on 2026-12-08
+    ok(quarter in hubs and hubs[quarter]["partners"] >= r["summary"]["hub_min"],
+       f"WHstonequarter is a big object overlapping many ({hubs.get(quarter, {}).get('partners')})")
+else:
+    # the patch has since disabled what it overlapped (2026-12-11); other big objects still group
+    ok(hubs and all(h["partners"] >= r["summary"]["hub_min"] for h in hubs.values()),
+       f"big objects overlapping many are grouped ({len(hubs)})")
 road_clips = ROAD in hubs or any(c["b"]["k"] == ROAD for c in r["clips"])
 if patch_on:
     ok(any(p["name"] == PATCH for p in r["patches"]), "the ER + ClefJ's patch is listed as an existing patch")

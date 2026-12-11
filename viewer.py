@@ -6,8 +6,12 @@
     python viewer.py --ref 14008BF9 --dump scene.json   (write the scene JSON and exit; no server)
     python viewer.py --report WinterholdDestruction.esm "ClefJ's Winterhold.esp"   (patch effort, console)
 
-Read-only: it reads the MO2 profile, plugins and the esp toolkit's index; it writes only its cache
-(F:\\ClaudeTemp\\world-viewer, see wv/env.py). Serves http://localhost:<port> and opens the browser.
+Read-only towards the game: it reads the MO2 profile, plugins and the esp toolkit's index. It writes its
+cache (F:\\ClaudeTemp\\world-viewer, see wv/env.py) and your own files in the app folder (data/, and
+xedit/lists/ for the xEdit script; see wv/userfiles.py). Serves http://localhost:<port> and opens the browser.
+
+Only the viewer's own page may use the API: a request must name this server as its Host (against DNS
+rebinding), and a POST must carry the X-WV header, which another site's page can't send here.
 """
 import argparse
 import json
@@ -57,9 +61,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _host_ok(self):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ("localhost", "127.0.0.1")
+
+    def _body(self):
+        """The request's JSON body ({} if empty)."""
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if not self._host_ok():
+            return self._send(403, dict(error="forbidden"))
         try:
             if url.path.startswith("/api/"):
                 return self._send(200, self._api(url.path[5:], q))
@@ -72,44 +87,40 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if not self._host_ok() or self.headers.get("X-WV") != "1":
+            return self._send(403, dict(error="forbidden: only the viewer's own page can change things"))
         try:
             if url.path == "/api/reload":
                 q = urllib.parse.parse_qs(url.query)
                 self.world.reload(auto=bool(q.get("auto")))
                 return self._send(200, dict(ok=True, plugins=len(self.world.ix.plugins)))
             if url.path == "/api/reviewed":
-                n = int(self.headers.get("Content-Length") or 0)
-                return self._send(200, self._reviewed().change(json.loads(self.rfile.read(n) or b"{}")))
+                return self._send(200, self._reviewed().change(self._body()))
             if url.path == "/api/picklist":
-                n = int(self.headers.get("Content-Length") or 0)
-                return self._send(200, self._picklist().change(json.loads(self.rfile.read(n) or b"{}")))
+                return self._send(200, self._picklist().change(self._body()))
             if url.path == "/api/handoff":
-                n = int(self.headers.get("Content-Length") or 0)
-                req = json.loads(self.rfile.read(n) or b"{}")
-                p = handoff.plan(self.world, self._picklist().state()["items"], req.get("patch", ""))
+                p = handoff.plan(self.world, self._picklist().state()["items"], self._body().get("patch", ""))
                 if not p["files"]:
                     raise ValueError("nothing to write: no ref in the list can go into this patch")
                 p.update(handoff.write(app_dir(LISTS_DIR), p))
                 log(f"disable list for xEdit: {p['refs']} refs in {len(p['files'])} file(s) -> {p['folder']}")
                 return self._send(200, p)
             if url.path == "/api/open-folder":
-                # open the xEdit files' folder in Explorer (only folders under the cache's disable folder)
-                n = int(self.headers.get("Content-Length") or 0)
-                req = json.loads(self.rfile.read(n) or b"{}")
-                path = handoff.folder(LISTS_DIR, req.get("patch", ""))
+                # open the xEdit files' folder of a patch in Explorer (only folders in xedit/lists)
+                path = os.path.abspath(handoff.folder(LISTS_DIR, self._body().get("patch", "")))
+                if os.path.dirname(path) != os.path.abspath(LISTS_DIR):
+                    raise ValueError("not a patch folder")
                 if not os.path.isdir(path):
                     raise ValueError(f"not written yet: {path}")
                 os.startfile(path)
                 return self._send(200, dict(ok=True, folder=path))
             if url.path == "/api/profile":
-                n = int(self.headers.get("Content-Length") or 0)
-                req = json.loads(self.rfile.read(n) or b"{}")
+                req = self._body()
                 self.world.set_profile(req.get("profile"), follow=bool(req.get("follow")))
                 log(f"profile {self.world.ix.profile}" + (" (following MO2)" if self.world.follow else ""))
                 return self._send(200, self.world.profiles())
             if url.path == "/api/meshes":
-                n = int(self.headers.get("Content-Length") or 0)
-                paths = json.loads(self.rfile.read(n) or b"{}").get("m", [])
+                paths = self._body().get("m", [])
                 return self._send(200, self.world.meshes.batch(paths), "application/octet-stream")
             return self._send(404, dict(error="not found"))
         except (NotFound, KeyError, ValueError) as e:

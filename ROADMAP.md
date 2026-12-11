@@ -142,6 +142,31 @@ pay off when patching area mods. Each one stands on its own.
   - error handling at the HTTP boundary;
   - test coverage of the page code: only `severity.js` and the mesh clip worker are tested now.
   Fix what the review finds in small steps, with the tests passing after each.
+  **First pass done 2026-12-11.** Fixed:
+  - a searched exterior cell of another worldspace opened in the current one;
+  - an older scene answer could replace a newer one;
+  - any web page could POST to the viewer: now a POST needs the page's `X-WV` header and every request
+    a localhost Host;
+  - a bad line stopped the xEdit script midway: now it is skipped;
+  - two out-of-date report test checks;
+  - the marker rules now live in one place, `wv/markers.py`;
+  - `PARKED_Z` and the cell size are each defined once;
+  - `World.gen`, `cell_center` and `ref_brief` are public;
+  - `viewer.py` reads POST bodies through one helper;
+  - out-of-date docstrings.
+
+  Not done:
+  - **Keep the viewer's own mesh stack** (`wv/nif.py`, `bsa.py`, `lz4.py`, `assets.py`), although
+    nif-tools has merged copies. The user, 2026-12-11: switching would make every user install nif-tools,
+    so the viewer stays self-contained. A fix in one copy may be worth carrying to the other.
+  - **Speed, not measured:**
+    - the grouped plugin names are recomputed every redrawn frame;
+    - `World.base` and `_model` query the database even on a cache hit;
+    - the report finds the contact cells twice.
+
+    Look at these if big scenes stutter.
+  - **Still open:** the `app.js` split, and report.py's use of `esp_cli._grouped` and `_same` (the esp
+    toolkit's private helpers).
 - **Measure.** Distance and height difference between two picked points.
 - **Compare two refs.** Distance, overlap, and which plugin changed which field.
 - **Large areas.** Cache built scenes by load-order state, and load refs by cell when the radius is

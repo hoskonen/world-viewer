@@ -14,7 +14,7 @@ import collections
 import math
 import time
 
-from .env import esp_cli, espfile, placed
+from .env import PARKED_Z, esp_cli, espfile, placed
 from .terrain import CELL_SIZE
 from . import severity
 
@@ -94,7 +94,7 @@ class Report:
         for p in sorted(self.ix.plugins.values(), key=lambda p: p.pos):
             ms = {m.lower() for m in p.masters}
             both = a in ms and b in ms
-            if p.name in self.w._gen:
+            if p.name in self.w.gen:
                 continue
             if both or (wins.get(p.display) and (a in ms or b in ms)):
                 out.append(dict(name=p.display, loid=p.loid, mod=p.mod, masters_both=both, wins=wins.get(p.display, 0)))
@@ -103,7 +103,7 @@ class Report:
     def _shared(self):
         ix = self.ix
         a, b = self.a, self.b
-        gen = self.w._gen
+        gen = self.w.gen
         keys = ix.db.execute(
             "SELECT owner, obj FROM records WHERE plugin IN (?, ?) GROUP BY owner, obj "
             "HAVING COUNT(DISTINCT plugin) = 2", (a.name, b.name)).fetchall()
@@ -150,7 +150,7 @@ class Report:
             if t in PLACED_TYPES:
                 self._ref_detail(row, key, vers, ia, ib)
             elif t == "CELL":
-                c = self.w._cell_center(key)
+                c = self.w.cell_center(key)
                 if c:
                     row["at"] = f"{round(c[0])},{round(c[1])}"
             rows.append(row)
@@ -181,7 +181,7 @@ class Report:
                 act.append("disables")
             if v["flags"] & 0x20:
                 act.append("deletes")
-            if v["z"] is not None and v["z"] < -20000 and not (prev and prev["z"] is not None and prev["z"] < -20000):
+            if v["z"] is not None and v["z"] < PARKED_Z and not (prev and prev["z"] is not None and prev["z"] < PARKED_Z):
                 act.append("parks")
             if v["parent_owner"] and (not prev or (prev["parent_owner"], prev["parent_obj"]) != (v["parent_owner"], v["parent_obj"])):
                 act.append("sets enable parent")
@@ -205,7 +205,7 @@ class Report:
                 "SELECT plugin, owner, world_owner, world_obj, x, y FROM placed WHERE owner IN (?, ?) "
                 "AND plugin NOT IN (?, ?) AND x IS NOT NULL",
                 (self.a.name, self.b.name, self.a.name, self.b.name)):
-            if plugin not in ix.plugins or plugin in self.w._gen or not wo:
+            if plugin not in ix.plugins or plugin in self.w.gen or not wo:
                 continue
             if ((wo, wb), int(math.floor(x / CELL_SIZE)), int(math.floor(y / CELL_SIZE))) in contact:
                 counts[plugin][0 if owner == self.a.name else 1] += 1

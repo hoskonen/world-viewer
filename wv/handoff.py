@@ -1,8 +1,8 @@
 """Hand the disable list to xEdit: one ID file per winning plugin, for xedit/hoskope - Disable refs into patch.pas.
 
-The viewer stays read-only towards the game: it writes only text files, in the cache folder
-(xedit/lists/<patch>/<plugin>.txt in the app, next to the script). The xEdit script copies each ref's winning record into the patch
-as an override and sets Initially Disabled on it. That is all it changes.
+The viewer stays read-only towards the game: it writes only text files, in the app folder
+(xedit/lists/<patch>/<plugin>.txt, next to the script). The xEdit script copies each ref's winning record
+into the patch as an override and sets Initially Disabled on it. That is all it changes.
 
 plan() checks the list against the current load order before anything is written:
 - the patch loads before a ref's winning plugin: its override would lose, so the ref is left out;
@@ -67,7 +67,7 @@ def plan(world, items, patch_name):
             continue
         if w["parent_owner"]:
             pkey = (w["parent_owner"], w["parent_obj"])
-            row["parent"] = dict(world._ref_brief(pkey), opposite=bool(w["opposite"]), state=world.start_state(pkey)[0])
+            row["parent"] = dict(world.ref_brief(pkey), opposite=bool(w["opposite"]), state=world.start_state(pkey)[0])
             parent.append(row)
             continue
         if patch and win.pos > patch.pos:

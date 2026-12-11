@@ -231,9 +231,12 @@ $('key').addEventListener('click', (e) => {
   rebuild();
 });
 
+// a cell of the worldspace grid: 4096 units, its terrain 33 x 33 points 128 apart
+const CELL = 4096, CELL_STEP = 128;
+
 const NAME_MAX = 40;
-const GROUP_PX = 150;
-const DISABLED_RED = new THREE.Color('#ff5a5a');   // grouped names: objects of one plugin this close on screen share one name
+const GROUP_PX = 150;   // grouped names: objects of one plugin this close on screen share one name
+const DISABLED_RED = new THREE.Color('#ff5a5a');   // names of objects off at the start
 const namePool = [];
 const nv = new THREE.Vector3();
 
@@ -315,7 +318,7 @@ function status(msg, err = false) {
 }
 
 async function api(path, opts) {
-  const res = await fetch(path, opts);
+  const res = await fetch(path, { ...opts, headers: { 'X-WV': '1', ...opts?.headers } });   // the server's sign of its own page
   const j = await res.json();
   if (!res.ok) throw new Error(j.error || res.statusText);
   return j;
@@ -749,7 +752,7 @@ async function fetchModels(want, onChunk) {
     const part = want.slice(i, i + CHUNK);
     let buf;
     try {
-      const res = await fetch('/api/meshes', { method: 'POST', body: JSON.stringify({ m: part }) });
+      const res = await fetch('/api/meshes', { method: 'POST', headers: { 'X-WV': '1' }, body: JSON.stringify({ m: part }) });
       if (!res.ok) throw new Error((await res.json()).error || res.statusText);
       buf = await res.arrayBuffer();
     } catch (e) {
@@ -822,10 +825,10 @@ function groundAt(x, y) {
   if (!cellIndex || cellIndex.data !== S.data) {
     cellIndex = { data: S.data, m: new Map(S.data.cells.map((c) => [c.gx + ',' + c.gy, c])) };
   }
-  const gx = Math.floor(x / 4096), gy = Math.floor(y / 4096);
+  const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
   const c = cellIndex.m.get(gx + ',' + gy);
   if (!c) return null;
-  const fx = (x - gx * 4096) / 128, fy = (y - gy * 4096) / 128;
+  const fx = (x - gx * CELL) / CELL_STEP, fy = (y - gy * CELL) / CELL_STEP;
   const k = Math.min(31, Math.floor(fx)), r = Math.min(31, Math.floor(fy));
   const u = fx - k, v = fy - r, H = c.heights, i = r * 33 + k;
   return H[i] * (1 - u) * (1 - v) + H[i + 1] * u * (1 - v) + H[i + 33] * (1 - u) * v + H[i + 34] * u * v;
@@ -863,7 +866,7 @@ function buildTerrain() {
   disposeGroup(groups.grid);
   $('labels').innerHTML = '';
   cellLabels = [];
-  const N = 33, STEP = 128, CELL = 4096;
+  const N = 33, STEP = CELL_STEP;
   const base = new THREE.Color('#b8b2a6');
   for (const cell of S.data.cells) {
     const pos = new Float32Array(N * N * 3), col = new Float32Array(N * N * 3);
@@ -1250,7 +1253,9 @@ $('diffbar').addEventListener('click', (e) => {
 });
 
 // ---- loading a scene ----------------------------------------------------------------------------------------
+let sceneLoad = 0;   // a newer loadScene makes an older one's answer stale
 async function loadScene(params, { keepCamera = false, keepPanel = null, select: selectKey = null, picked = [] } = {}) {
+  const token = ++sceneLoad;
   status(S.diff ? `comparing with and without ${S.diff}…` : 'building scene…');
   params = { ...params, off: S.off.join('|') || undefined, diff: S.diff || undefined };
   const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
@@ -1258,10 +1263,12 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
   try {
     data = await api('/api/scene?' + q);
   } catch (e) {
-    status(e.message, true);
+    if (token === sceneLoad) status(e.message, true);
     return;
   }
+  if (token !== sceneLoad) return;
   if (!S.reviewed) { try { S.reviewed = await api('/api/reviewed'); } catch { S.reviewed = {}; } }
+  if (token !== sceneLoad) return;
   loadPlist();   // per profile, and another viewer may have changed it
   S.data = data;
   S.params = params;
@@ -1843,8 +1850,8 @@ function renderReport(r) {
   const rest = r.clips.filter((c) => !c.natural && !hubKeys.has(c.a.k) && !hubKeys.has(c.b.k));
   const clipRows = rest.sort((x, y) => (y.sev || 0) - (x.sev || 0) || y.depth - x.depth).map((c) => `<div data-ref="${esc(c.a.k)}"><span class="id">${c.a.id}</span><span>${c.sev ? sevChip(c.sev) + ' ' : ''}${esc(c.a.base)} × ${esc(c.b.base)} <span class="muted">${c.b.id}</span></span><span class="d">${c.depth}${c.src ? ` <span class="muted">${c.src}</span>` : ''}</span></div>`).join('');
   const areas = r.areas.map((x) => `<div data-at="${x.at}" data-radius="${x.radius}"><span>${esc(x.world_edid)} at ${x.at}</span><span class="d">${x.cells.length} cells · ${x.clips} clips</span></div>`).join('');
-  const terr = r.terrain.map((t) => `<div data-at="${(t.cell[0] + 0.5) * 4096},${(t.cell[1] + 0.5) * 4096}"><span class="id">${t.cell.join(',')}</span><span>${esc(t.edid)} <span class="muted">wins ${esc(t.winner)} · ${esc(A)}: ${esc(t.a.join(', '))} · ${esc(B)}: ${esc(t.b.join(', '))}</span></span></div>`).join('');
-  const nav = r.navmesh.map((n) => `<div data-at="${(n.cell[0] + 0.5) * 4096},${(n.cell[1] + 0.5) * 4096}"><span class="id">${n.cell.join(',')}</span><span class="muted">${esc(A)}: ${n.a.new} new, ${n.a.edited} edited · ${esc(B)}: ${n.b.new} new, ${n.b.edited} edited</span></div>`).join('');
+  const terr = r.terrain.map((t) => `<div data-at="${(t.cell[0] + 0.5) * CELL},${(t.cell[1] + 0.5) * CELL}"><span class="id">${t.cell.join(',')}</span><span>${esc(t.edid)} <span class="muted">wins ${esc(t.winner)} · ${esc(A)}: ${esc(t.a.join(', '))} · ${esc(B)}: ${esc(t.b.join(', '))}</span></span></div>`).join('');
+  const nav = r.navmesh.map((n) => `<div data-at="${(n.cell[0] + 0.5) * CELL},${(n.cell[1] + 0.5) * CELL}"><span class="id">${n.cell.join(',')}</span><span class="muted">${esc(A)}: ${n.a.new} new, ${n.a.edited} edited · ${esc(B)}: ${n.b.new} new, ${n.b.edited} edited</span></div>`).join('');
   const patches = r.patches.length ? r.patches.map((p) => `<div>${esc(p.name)} <span class="muted">[${p.loid}] ${p.masters_both ? 'both as masters' : ''}${p.wins ? ` · edits ${p.wins} shared` : ''}</span></div>`).join('') : '<div class="muted">none</div>';
   openPanel(`
     <h3>Patch effort</h3>
@@ -1910,7 +1917,7 @@ const plistHas = (k) => S.plist.items.some((i) => i.k === k);
 function plistItem(r) {
   return {
     k: r.k, id: r.id, b: r.b || r.bt, bt: r.bt, w: pluginName(r.w), st: r.st,
-    pos: r.pos.map((x) => Math.round(x)), grid: [Math.floor(r.pos[0] / 4096), Math.floor(r.pos[1] / 4096)],
+    pos: r.pos.map((x) => Math.round(x)), grid: [Math.floor(r.pos[0] / CELL), Math.floor(r.pos[1] / CELL)],
     space: S.data.space?.edid || S.data.space?.label || '',
   };
 }
@@ -2260,7 +2267,7 @@ function go(r) {
     if (local) { select(local); focusRef(local); return; }
     loadScene({ ref: r.k, radius });
   } else if (r.kind === 'point') {
-    loadScene({ at: `${Math.round(r.x)},${Math.round(r.y)}`, radius, world: S.params.world });
+    loadScene({ at: `${Math.round(r.x)},${Math.round(r.y)}`, radius, world: r.world || S.params.world });
   } else {
     status(`${r.label}: not a place to show`, true);
   }

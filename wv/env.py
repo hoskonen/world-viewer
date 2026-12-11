@@ -43,6 +43,7 @@ def check_cache_dir():
 # Plugins that count as the base game when deciding whether anyone "really" edits a ref.
 VANILLA_LAST_POS = 4          # Skyrim, Update, Dawnguard, HearthFires, Dragonborn
 TAMRIEL = ("skyrim.esm", 0x3C)
+PARKED_Z = -20000.0          # below this a ref is parked: xEdit's "undelete and disable" moves refs to z = -30000
 PLAYER = ("skyrim.esm", 0x14)  # PlayerRef: not in the placement cache, always enabled
 
 

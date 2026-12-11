@@ -165,3 +165,9 @@ button.mini.on { background: #3d8bff; border-color: #3d8bff; color: #fff; }
 #rect[hidden] { display: none; }
 #plist.preview { border-color: #ff4fd8; }
 #plist.preview .pl-title::after { content: ' · preview'; color: #ff4fd8; font-weight: 400; }
+#groundtip { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 4; font-size: 12px; font-weight: 600;
+  padding: 1px 6px; border-radius: 3px; background: rgba(15,17,20,.85); color: #ffd24a; border: 1px solid #ffd24a; white-space: nowrap; }
+#groundtip[hidden] { display: none; }
+#groundtip.under { color: #ff9b5a; border-color: #ff9b5a; }
+:is(#panel, #details) .err { color: #ff8a80; }
+#panel .xe-done { margin-top: 8px; padding: 6px 8px; border-radius: 4px; background: #1f4d2b; color: #d7f5df; }

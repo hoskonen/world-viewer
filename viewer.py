@@ -21,7 +21,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wv.env import NotFound, check_cache_dir  # noqa: E402
+from wv.userfiles import DATA_DIR, LISTS_DIR, app_dir  # noqa: E402
 from wv.report import Report, text as report_text  # noqa: E402
+from wv import handoff  # noqa: E402
 from wv.picklist import PickList  # noqa: E402
 from wv.reviewed import Reviewed  # noqa: E402
 from wv.scene import World  # noqa: E402
@@ -81,6 +83,24 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/picklist":
                 n = int(self.headers.get("Content-Length") or 0)
                 return self._send(200, self._picklist().change(json.loads(self.rfile.read(n) or b"{}")))
+            if url.path == "/api/handoff":
+                n = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(n) or b"{}")
+                p = handoff.plan(self.world, self._picklist().state()["items"], req.get("patch", ""))
+                if not p["files"]:
+                    raise ValueError("nothing to write: no ref in the list can go into this patch")
+                p.update(handoff.write(app_dir(LISTS_DIR), p))
+                log(f"disable list for xEdit: {p['refs']} refs in {len(p['files'])} file(s) -> {p['folder']}")
+                return self._send(200, p)
+            if url.path == "/api/open-folder":
+                # open the xEdit files' folder in Explorer (only folders under the cache's disable folder)
+                n = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(n) or b"{}")
+                path = handoff.folder(LISTS_DIR, req.get("patch", ""))
+                if not os.path.isdir(path):
+                    raise ValueError(f"not written yet: {path}")
+                os.startfile(path)
+                return self._send(200, dict(ok=True, folder=path))
             if url.path == "/api/profile":
                 n = int(self.headers.get("Content-Length") or 0)
                 req = json.loads(self.rfile.read(n) or b"{}")
@@ -119,6 +139,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._reviewed().marks
         if name == "picklist":
             return self._picklist().state()
+        if name == "plugins":
+            return [dict(name=p.display, pos=p.pos, light=p.light)
+                    for p in sorted(w.ix.plugins.values(), key=lambda p: p.pos)]
+        if name == "handoff":
+            p = handoff.plan(w, self._picklist().state()["items"], q.get("patch", ""))
+            p["folder"] = handoff.folder(LISTS_DIR, p["patch"])
+            return p
         if name == "profiles":
             return w.profiles()
         if name == "report":
@@ -131,13 +158,13 @@ class Handler(BaseHTTPRequestHandler):
     def _reviewed(self):
         """Marks of the current profile (the profile can change while the server runs)."""
         if Handler.reviewed is None or Handler.reviewed.profile != self.world.ix.profile:
-            Handler.reviewed = Reviewed(self.world.cache_dir, self.world.ix.profile)
+            Handler.reviewed = Reviewed(app_dir(DATA_DIR), self.world.ix.profile, old_dir=self.world.cache_dir)
         return Handler.reviewed
 
     def _picklist(self):
         """The disable list of the current profile."""
         if Handler.picklist is None or Handler.picklist.profile != self.world.ix.profile:
-            Handler.picklist = PickList(self.world.cache_dir, self.world.ix.profile)
+            Handler.picklist = PickList(app_dir(DATA_DIR), self.world.ix.profile, old_dir=self.world.cache_dir)
         return Handler.picklist
 
     def _static(self, path):

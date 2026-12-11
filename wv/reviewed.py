@@ -1,6 +1,6 @@
 """Clips you have looked at and accepted ("fine"), kept between sessions.
 
-One JSON file per MO2 profile in the cache folder: reviewed_<profile>.json. A mark is keyed by the two
+One JSON file per MO2 profile in the app's data folder: reviewed_<profile>.json. A mark is keyed by the two
 refs' "Plugin.esp:FORMID" labels (sorted, joined by "|"), which don't depend on the load order. Each mark
 keeps both refs' base and position at the time; the page ignores a mark once either ref has moved or
 changed base, so a real change shows the clip again.
@@ -11,9 +11,12 @@ import time
 
 
 class Reviewed:
-    def __init__(self, cache_dir, profile):
+    def __init__(self, data_dir, profile, old_dir=None):
         self.profile = profile
-        self.path = os.path.join(cache_dir, f"reviewed_{profile}.json")
+        self.path = os.path.join(data_dir, f"reviewed_{profile}.json")
+        if old_dir:
+            from .userfiles import moved_from
+            moved_from(old_dir, self.path)
 
     @property
     def marks(self):

@@ -171,6 +171,25 @@ function animate() {
     if (vis) el.style.transform = `translate(-50%,-50%) translate(${(tmpV.x + 1) / 2 * w}px, ${(1 - tmpV.y) / 2 * h}px)`;
   }
   placeNames(w, h);
+  placeGroundTip(w, h);
+}
+
+// for the selected object under the ground or high above it: where the surface is, and how far
+function placeGroundTip(w, h) {
+  const el = $('groundtip');
+  const gs = S.selected && groundTipOf(S.selected);
+  if (!gs) { el.hidden = true; return; }
+  tmpV.set(S.selected.c[0] - O.x, S.selected.c[1] - O.y, gs.g - O.z).project(camera);
+  if (tmpV.z > 1 || Math.abs(tmpV.x) > 1 || Math.abs(tmpV.y) > 1) { el.hidden = true; return; }
+  el.hidden = false;
+  el.className = gs.side;
+  el.textContent = gs.side === 'under' ? `▼ ${gs.d} under the ground` : `▲ ${gs.d} above the ground`;
+  el.style.transform = `translate(-50%, ${gs.side === 'under' ? '-130%' : '30%'}) translate(${(tmpV.x + 1) / 2 * w}px, ${(1 - tmpV.y) / 2 * h}px)`;
+}
+let groundTipCache = { r: null, data: null, v: null };
+function groundTipOf(r) {
+  if (groundTipCache.r !== r || groundTipCache.data !== S.data) groundTipCache = { r, data: S.data, v: groundSide(r) };
+  return groundTipCache.v;
 }
 
 
@@ -796,6 +815,48 @@ function buildMoveGhosts(shown) {
   groups.objects.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: blue, transparent: true, opacity: 0.8 })));
 }
 
+// terrain height at a world x, y from the scene's cells (33 x 33 points, 128 apart), or null outside them
+let cellIndex = null;
+function groundAt(x, y) {
+  if (!S.data) return null;
+  if (!cellIndex || cellIndex.data !== S.data) {
+    cellIndex = { data: S.data, m: new Map(S.data.cells.map((c) => [c.gx + ',' + c.gy, c])) };
+  }
+  const gx = Math.floor(x / 4096), gy = Math.floor(y / 4096);
+  const c = cellIndex.m.get(gx + ',' + gy);
+  if (!c) return null;
+  const fx = (x - gx * 4096) / 128, fy = (y - gy * 4096) / 128;
+  const k = Math.min(31, Math.floor(fx)), r = Math.min(31, Math.floor(fy));
+  const u = fx - k, v = fy - r, H = c.heights, i = r * 33 + k;
+  return H[i] * (1 - u) * (1 - v) + H[i + 1] * u * (1 - v) + H[i + 33] * (1 - u) * v + H[i + 34] * u * v;
+}
+
+// the top and bottom of a ref's box, in world z
+function zRange(r) {
+  const zs = corners(r).map((p) => p.z + O.z);
+  return [Math.min(...zs), Math.max(...zs)];
+}
+
+// how a ref sits against the terrain: 'under' (all of it below the ground), 'above' (its bottom well over
+// the ground) or null, with the distance
+const GROUND_TIP_MIN = 64;
+function groundSide(r) {
+  const g = groundAt(r.c[0], r.c[1]);
+  if (g === null) return null;
+  const [lo, hi] = zRange(r);
+  if (hi < g - 8) return { side: 'under', d: Math.round(g - hi), g };
+  if (lo > g + GROUND_TIP_MIN) return { side: 'above', d: Math.round(lo - g), g };
+  return null;
+}
+
+// keep the camera out of the ground: raise it to 300 above the terrain under it
+function cameraAboveGround() {
+  const g = groundAt(camera.position.x + O.x, camera.position.y + O.y);
+  if (g === null) return;
+  const z = g + 300 - O.z;
+  if (camera.position.z < z) camera.position.z = z;
+}
+
 function buildTerrain() {
   invalidate();
   disposeGroup(groups.terrain);
@@ -875,6 +936,18 @@ function buildSelection() {
   const sel = edgeLines([r], () => new THREE.Color('#ffd24a'), onTop());
   sel.renderOrder = 10;
   groups.overlay.add(sel);
+  // under the ground or high above it: a line down (or up) to the surface, drawn over everything
+  const gs = groundTipOf(r);
+  if (gs) {
+    const [lo, hi] = zRange(r);
+    const from = gs.side === 'under' ? hi : lo;
+    const g = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(r.c[0] - O.x, r.c[1] - O.y, from - O.z), new THREE.Vector3(r.c[0] - O.x, r.c[1] - O.y, gs.g - O.z)]);
+    const line = new THREE.Line(g, new THREE.LineDashedMaterial({ color: gs.side === 'under' ? 0xff9b5a : 0xffd24a, dashSize: 16, gapSize: 10, depthTest: false, transparent: true }));
+    line.computeLineDistances();
+    line.renderOrder = 10;
+    groups.overlay.add(line);
+  }
   const partners = clipPairs(r).map(([k]) => S.byKey.get(k)).filter(Boolean);
   if (partners.length) {
     const l = edgeLines(partners, () => PROB_COLORS.clip, onTop());
@@ -1229,6 +1302,7 @@ async function loadScene(params, { keepCamera = false, keepPanel = null, select:
     const d = f ? 2500 : data.radius * 2.2;
     controls.target.copy(t);
     camera.position.set(t.x, t.y - d * 0.75, t.z + d * 0.75);
+    cameraAboveGround();
     controls.update();
     if (f && keepPanel) { S.selected = f; buildSelection(); } else if (f) select(f);
   }
@@ -1334,6 +1408,8 @@ function focusRef(r) {
   off.setLength(want);
   controls.target.copy(t);
   camera.position.copy(t).add(off);
+  cameraAboveGround();   // an object under the ground: look at it from above, its outline shows through
+  invalidate();
 }
 
 // shift-drag: select every object whose middle is inside a rectangle (alt-shift-drag takes them out).
@@ -1543,6 +1619,11 @@ function renderDetails(r, d) {
     ...(r.ground ? [['Ground', groundText(r)]] : []),
     ['Cell', d.cell ? `${esc(d.cell_edid)} <span class="mono">${esc(d.cell)}</span>${d.grid ? ` · grid ${d.grid.join(', ')}` : ''}` : esc(d.space_edid)],
     ['Position', `<span class="mono">${fmt(d.pos)}</span>`],
+    ...(() => {
+      const gs = groundSide(r);
+      return gs ? [['Height', gs.side === 'under' ? `<b>${gs.d} under the ground</b> (all of it; ground at z ${Math.round(gs.g)})`
+        : `bottom ${gs.d} above the ground (ground at z ${Math.round(gs.g)})`]] : [];
+    })(),
     ['Rotation', `<span class="mono">${d.rot.map((x) => x.toFixed(2)).join('°, ')}°</span>`],
     ['Scale', d.scale],
     ['Flags', esc(d.flags.join(', ') || 'none')],
@@ -1572,6 +1653,7 @@ function renderDetails(r, d) {
     <h3>${esc(d.base.edid || d.base.type)}</h3>
     <div class="ids"><b>${d.id}</b> · ${esc(d.k)}</div>
     <div class="note">CK: same object ID; its load index is the plugin's slot among the files the CK loaded.</div>
+    ${notDrawn(r) ? `<div class="note">Not drawn now: ${notDrawn(r)}. Its outline shows where it is.</div>` : ''}
     <div>${stateBadge}${probs.join('')}${r.d ? `<span class="badge" style="background:#${DIFF_COLORS[r.d].clone().multiplyScalar(0.55).getHexString()}">${esc(S.data.diff.plugin)} ${esc(DIFF_TEXT[r.d].split(' (')[0])} it</span>` : ''}</div>
     ${S.off.length ? `<div class="note">computed without: ${esc(S.off.join(', '))}</div>` : ''}
     <div class="btns">
@@ -1591,6 +1673,19 @@ function renderDetails(r, d) {
     ${fineList ? `<h4>Marked fine (hidden)</h4><div class="list">${fineList}</div>` : ''}
     ${r.multimove ? `<h4>Moved by</h4><div>${r.moved.map(pluginName).map(esc).join(' → ')}</div>` : ''}
   `);
+}
+
+// why a ref isn't drawn with the current settings, or '' when it is
+const KIND_ROWS = { object: 'objects', actor: 'actors', marker: 'markers', light: 'lights', fx: 'effects, volumes' };
+function notDrawn(r) {
+  if (drawMode(r)) return '';
+  if (!S.show[r.kind]) return `<b>${KIND_ROWS[r.kind] || r.kind}</b> is off in Show`;
+  if (S.hidden.has(colorIdx(r))) return `its plugin is hidden in the legend`;
+  if (r.plant && S.plant === 'hidden') return '<b>trees, plants, grass</b> are hidden in Show';
+  if (r.nat && S.nat === 'hidden') return '<b>rocks, cliffs, drifts</b> are hidden in Show';
+  if (previewOff(r)) return 'the disable list preview hides it';
+  if (r.st !== 'enabled') return `it is ${stateText(r.st)}, and those are hidden under Initially disabled`;
+  return 'the current filters hide it';
 }
 
 function line(r, extra = '') {
@@ -1870,7 +1965,7 @@ function renderPlist() {
   $('plist').classList.toggle('open', S.plist.open);
   $('pl-body').hidden = !S.plist.open;
   $('pl-select').disabled = !items.some((i) => S.byKey.has(i.k));
-  $('pl-copy').disabled = $('pl-clear').disabled = !items.length;
+  $('pl-copy').disabled = $('pl-clear').disabled = $('pl-xedit').disabled = !items.length;
   if (!S.plist.open) return;
   if (!items.length) {
     $('pl-rows').innerHTML = '<div class="empty">Empty. Select objects (shift-click for more), then <b>Add selected</b>. The list is saved for this profile and stays until you change it.</div>';
@@ -1923,6 +2018,71 @@ $('pl-rows').addEventListener('click', (e) => {
   if (r) { pushBack(); select(r); focusRef(r); }
   else loadScene({ ref: row.dataset.pl, radius: $('radius').value }, { select: row.dataset.pl });
 });
+// ---- the hand-off to xEdit: one ID file per winning plugin, for xedit/hoskope - Disable refs into patch.pas
+let allPlugins = null;
+$('pl-xedit').onclick = async () => {
+  if (!allPlugins) { try { allPlugins = await api('/api/plugins'); } catch (e) { status(e.message, true); return; } }
+  const last = localStorage.getItem('wv.patch') || '';
+  openPanel(`<h3>Write for xEdit</h3>
+    <div class="note">The disable list (${S.plist.items.length}) as ID files for the xEdit script <b>hoskope - Disable refs into patch</b>,
+    one file per winning plugin, so each run adds one plugin's records and you can check it before the next. The script copies each
+    ref's winning record into the patch and sets <b>Initially Disabled</b>; nothing else changes.</div>
+    <div class="row" style="margin-top:8px"><label>Patch <input id="xe-patch" list="xe-plugins" style="width:280px" value="${esc(last)}" placeholder="My Patch.esp"></label></div>
+    <datalist id="xe-plugins">${allPlugins.slice().reverse().map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
+    <div class="btns"><button id="xe-check">Check</button><button id="xe-write" disabled>Write files</button></div>
+    <div id="xe-out"></div>`);
+  $('xe-check').onclick = () => xeditCheck();
+  $('xe-write').onclick = () => xeditWrite();
+  $('xe-patch').onkeydown = (e) => { if (e.key === 'Enter') xeditCheck(); };
+  if (last) xeditCheck();
+};
+
+function xeditRows(list, extra) {
+  return `<div class="list">${list.map((r) => `<div data-key="${esc(r.k)}"><span class="id">${esc(r.id || '')}</span><span>${esc(r.b || '')} <span class="muted">${esc(r.k)}</span></span>${extra ? `<span class="d">${extra(r)}</span>` : ''}</div>`).join('')}</div>`;
+}
+
+function xeditPlanHtml(p, written) {
+  const where = p.exists ? `<b>${esc(p.patch)}</b> (in the load order at ${p.patch_pos})` : `<b>${esc(p.patch)}</b>: <b>a new patch</b> (not in this load order). The script offers to create it in xEdit, as the CK does on its first save, with hoskope as author; the plugins below become its masters. xEdit saves it into MO2's Overwrite: move it into a mod of its own and enable it, and the viewer picks it up`;
+  let h = `<div class="note" style="margin-top:8px">${where}. ${p.refs} ref(s) in ${p.files.length} file(s).</div>`;
+  if (!written) h += `<div class="note"><b>Check</b> only shows what would be written. <b>Write files</b> writes them to <span class="mono">${esc(p.folder || '')}</span></div>`;
+  if (written) h += `<div class="xe-done">✓ Wrote ${written.paths.length} file(s) to <span class="mono">${esc(written.folder)}</span></div>
+    <div class="btns"><button id="xe-open">Open folder</button>${btn('Copy folder', written.folder)}</div>
+    <div class="note">In xEdit: load the plugins, right-click in the left pane, <b>Apply Script</b>, pick <b>hoskope - Disable refs into patch</b>, then pick one file.
+    Check the result, run the next file, and save. The viewer reloads by itself after the save.</div>`;
+  for (const g of p.files) {
+    const masters = g.new_masters.length ? `<div class="note" style="color:#e0b46a">new masters for the patch: ${g.new_masters.map(esc).join(', ')}</div>` : '';
+    h += `<h4>${esc(g.plugin)} (${g.refs.length})${g.in_patch ? ' · already in the patch: only the flag is set' : ''}</h4><div class="note mono">${esc(g.file)}</div>${masters}${xeditRows(g.refs)}`;
+  }
+  if (p.parent.length) h += `<h4>Left out: have an enable parent (${p.parent.length})</h4><div class="note">The parent decides their state and the game ignores their own flag. Disable the parent instead, or handle them in the CK.</div>` +
+    xeditRows(p.parent, (r) => `parent ${esc(r.parent.id || '')} ${esc(r.parent.base || '')}${r.parent.opposite ? ' (opposite)' : ''} · ${esc(r.parent.state)}`);
+  if (p.loses.length) h += `<h4>Left out: the patch loads before their winner (${p.loses.length})</h4><div class="note">Its override would lose. Move the patch after these plugins, or pick another patch.</div>` + xeditRows(p.loses, (r) => esc(r.w));
+  if (p.off.length) h += `<h4>Left out: already off at start (${p.off.length})</h4>` + xeditRows(p.off, (r) => esc(stateText(r.state)));
+  if (p.missing.length) h += `<h4>Left out: not found (${p.missing.length})</h4>` + xeditRows(p.missing, (r) => esc(r.why));
+  return h;
+}
+
+async function xeditCheck() {
+  const patch = $('xe-patch').value.trim();
+  if (!patch) return;
+  $('xe-out').innerHTML = '<div class="muted">checking…</div>';
+  let p;
+  try { p = await api('/api/handoff?patch=' + encodeURIComponent(patch)); } catch (e) { $('xe-out').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('xe-write').disabled = true; return; }
+  localStorage.setItem('wv.patch', patch);
+  $('xe-out').innerHTML = xeditPlanHtml(p);
+  $('xe-write').disabled = !p.files.length;
+}
+
+async function xeditWrite() {
+  const patch = $('xe-patch').value.trim();
+  let p;
+  try { p = await api('/api/handoff', { method: 'POST', body: JSON.stringify({ patch }) }); } catch (e) { status(e.message, true); return; }
+  $('xe-out').innerHTML = xeditPlanHtml(p, p);
+  $('xe-open').onclick = async () => {
+    try { await api('/api/open-folder', { method: 'POST', body: JSON.stringify({ patch }) }); } catch (e) { status(e.message, true); }
+  };
+  status(`wrote ${p.refs} ref(s) in ${p.files.length} file(s) for xEdit`);
+}
+
 async function loadPlist() {
   try { setPlist(await api('/api/picklist')); } catch (e) { status(e.message, true); }
 }

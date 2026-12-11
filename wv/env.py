@@ -2,7 +2,11 @@
 
 Override with environment variables:
   WV_ESP_TOOLS  folder of the esp toolkit
-  WV_CACHE      cache folder (terrain map); never inside the MO2 folder or on C:
+  WV_CACHE      cache folder (mesh, terrain and cell maps: rebuildable); never inside the MO2 folder or on C:
+
+Your own work lives in the app folder, not the cache (both git-ignored; see userfiles.py):
+  data/          disable lists and clips marked fine, per MO2 profile
+  xedit/lists/   the ID files written for the xEdit script, next to the script
 The esp toolkit's own variables (ESP_MO2_BASE, ESP_MO2_PROFILE, ...) choose the load order.
 """
 import os

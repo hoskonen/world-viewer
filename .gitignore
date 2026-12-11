@@ -7,6 +7,10 @@ venv/
 *.scene.json
 scene.json
 
+# your own files, kept in the app but not in git: disable lists, fine marks, xEdit ID lists
+data/
+xedit/lists/
+
 # caches live in F:\ClaudeTemp\world-viewer, but keep strays out too
 *.sqlite
 *.sqlite-journal

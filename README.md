@@ -14,6 +14,12 @@ Author: hoskope
 
 ## Running it
 
+**Where files go.** Your own work stays in the app folder, out of git: `data\` holds the disable lists
+and the clips marked fine (per MO2 profile), and `xedit\lists\` the ID files for the xEdit script.
+Caches (meshes, terrain and cell maps, about 90 MB, all rebuilt when missing) go to
+`F:\ClaudeTemp\world-viewer` (`WV_CACHE` to change it; never inside the MO2 folder or on C:). Lists
+and marks kept in the cache before 2026-12-11 are copied over the first time they're read.
+
 ```powershell
 python viewer.py --at=110500,102500 --radius 4000      # Winterhold market
 python viewer.py --ref 14008BF9                          # around a ref (also Plugin.esp:FORMID or an EditorID)
@@ -96,6 +102,14 @@ the selected object or navmesh open in a card at the left of the view, so the li
 you work down it. Clicking a row flies the camera there. **← Back** in the card (or Backspace) returns
 to where the camera was and what was selected before the jump, step by step. Esc closes the card and
 clears the selection, but leaves the list open.
+
+**Under the ground or up in the air.** Jumping to an object (search, a list row, F) keeps the camera at
+least 300 units above the terrain, so an object below the surface is seen from above with its outline
+showing through. When the selected object is entirely under the ground, or its bottom is more than 64
+units over it, a dashed line runs from it to the surface with a label there (`▼ 284 under the ground`,
+`▲ 120 above the ground`), and the details card has a **Height** row. If the selected object isn't drawn
+with the current settings, the card says why (for example "**markers** is off in Show"); its outline
+still shows where it is.
 
 ## Real shapes
 
@@ -296,7 +310,7 @@ to a clip (in an object's details or in **List problems**) and it drops out of t
 and the patch effort report. **hide clips marked fine** (under Problems, on by default) turns that off,
 so marked clips show again with an **unmark** button.
 
-- Marks are kept in `reviewed_<profile>.json` in the cache folder, so they last between sessions and
+- Marks are kept in `data\reviewed_<profile>.json` in the app folder, so they last between sessions and
   double as a record of what was checked. Each pair is stored by its two `Plugin.esp:ID` labels, with
   each ref's base and position at the time.
 - **A mark lapses** when either ref changes base or moves more than 2 units: the clip is no longer the
@@ -331,12 +345,37 @@ long pick.
   check is done on the server and doesn't know about the preview.
 - Refs in the list get pink outlines in the view (**outline**). **Select these** selects the ones
   in the scene, and **Copy** gives `Plugin.esp:ID ; base · plugin · place` per line.
-- Kept on disk for each MO2 profile, in `picklist_<profile>.json` in the cache folder. Every change is
+- Kept on disk for each MO2 profile, in `data\picklist_<profile>.json` in the app folder. Every change is
   written at once, so the list survives a reload, a scene change, a page refresh and a crash.
   Items are keyed by `Plugin.esp:ID`, so a load order change doesn't break them.
 
-Next (ROADMAP): writing the list for the xEdit script that copies the refs into the patch and disables
-them.
+### For xEdit: writing the list for a patch
+
+**For xEdit…** in the disable list window opens a panel. Pick the patch (any active plugin, or type a new
+name), then **Check** shows what would be written, and **Write files** writes it.
+
+- **One file per winning plugin**, in `xedit\lists\<patch>\<plugin>.txt` in the app folder (next to the script; **Open folder** opens it), so each
+  run in xEdit adds one plugin's records and you can check it before the next. The winning plugin is
+  the one the override is copied from, so its edits are kept; the patch needs it as a master.
+- File format: the patch on the first line, then one `Plugin.esp:ID ; base · place` per ref. IDs name
+  the plugin that placed the ref, so they don't depend on the load order and work for light plugins.
+- **Left out, with the reason:** refs with an **enable parent** (the parent decides their state and the
+  game ignores their own flag; disable the parent instead, or handle them in the CK), refs whose winning
+  plugin loads **after** the patch (its override would lose), refs already off at start, and refs not
+  found. Each file also lists the **new masters** the patch would gain.
+- The viewer writes only these text files, never a plugin.
+
+**The xEdit script** is in this repo: `xedit/hoskope - Disable refs into patch.pas`. Copy it into
+SSEEdit's `Edit Scripts` folder. It has the same name as the older copy there, which it replaces; the
+old one read load-order IDs from a fixed file, had the patch name built in, and also moved refs to
+Z −30000 with PlayerRef as enable parent. To run it: load the plugins (the patch too, if it exists), right-click in the left pane, **Apply
+Script**, pick the script, pick one file. **A new patch:** type a new name in the viewer's patch box; when
+the script doesn't find it loaded, it offers to create it (as the CK does on its first save), with
+`hoskope` as author. xEdit saves it into MO2's Overwrite; move it into a mod of its own and enable it. For
+each ref it copies the winning record into the patch and sets **Initially Disabled**, nothing else, so
+the refs stay where they are and visible in the CK. A ref the patch already overrides only gets the
+flag. It skips refs with an enable parent and refs whose winner loads after the patch, and reports each
+line (OK, DONE, SKIP with why). Save in xEdit; the viewer reloads by itself.
 
 ## Patch effort report
 
@@ -451,6 +490,7 @@ python tests/test_navmesh.py
 python tests/test_ground.py
 python tests/test_severity.py
 python tests/test_picklist.py
+python tests/test_handoff.py
 ```
 
 These run against the live load order (the profile selected in MO2, as the viewer follows it) and are pinned to the Winterhold findings checked by hand on
@@ -477,7 +517,10 @@ pine and farmhouses. The stage 1 and report tests use `Plugin.esp:ID` labels, so
 doesn't break them, and follow whether the ER + ClefJ's patch is active. `test_navmesh.py` parses a made-up navmesh record and checks the
 Winterhold navmesh findings: the three vanilla navmeshes ClefJ's sinks in 27,24, and the overlap in 26,26.
 `test_picklist.py` checks the disable list store on a temporary folder: duplicates skipped, remove,
-clear, undo, one file per profile, a damaged file read as empty.
+clear, undo, one file per profile, a damaged file read as empty. `test_handoff.py` plans and writes the
+xEdit files for refs at Winterhold: one file per winning plugin, a child of an enable parent left out with
+its parent, a disabled ref and a missing one left out, a patch early in the load order losing, new
+masters for a new patch, and the files read back the way the script reads them.
 
 ## Files
 
@@ -487,8 +530,11 @@ clear, undo, one file per profile, a damaged file read as empty.
 - `wv/navmesh.py`: NAVM geometry, and the buried and overlap checks
 - `wv/ground.py`: floating and sunk objects on their meshes, and which plugin's terrain did it
 - `wv/severity.py`, `static/severity.js`: object classes and problem severity (the same rules twice)
-- `wv/reviewed.py`: clips marked fine (`reviewed_<profile>.json` in the cache)
-- `wv/picklist.py`: the disable list (`picklist_<profile>.json` in the cache), with undo
+- `wv/reviewed.py`: clips marked fine (`data\reviewed_<profile>.json`)
+- `wv/picklist.py`: the disable list (`data\picklist_<profile>.json`), with undo
+- `wv/userfiles.py`: where your own files go (`data\`, `xedit\lists\`)
+- `wv/handoff.py`: the disable list as ID files for xEdit, with the checks
+- `xedit/hoskope - Disable refs into patch.pas`: the xEdit script that reads them
 - `tests/`: `test_stage1.py`, `test_report.py`, `test_offdiff.py`, `test_meshes.py` (all against the
   live load order), `test_meshclip.mjs` (Node, no game data), `test_autoreload.py` (fake files), `test_navmesh.py`
 - `wv/terrain.py`: LAND and NAVM → cell map (cached) and VHGT heights

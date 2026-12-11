@@ -1,7 +1,7 @@
 """The disable list: refs collected for a patch to disable, kept apart from the selection.
 
 A selection is easy to lose (one plain click clears it); this list only changes on purpose. One JSON file
-per MO2 profile in the cache folder, picklist_<profile>.json, written on every change, so it survives a
+per MO2 profile in the app's data folder, picklist_<profile>.json, written on every change, so it survives a
 reload, a scene change, a page refresh and a crash. Each change keeps the list before it on an undo
 stack (in the same file).
 
@@ -18,9 +18,12 @@ FIELDS = ("k", "id", "b", "bt", "w", "pos", "grid", "space", "st")
 
 
 class PickList:
-    def __init__(self, cache_dir, profile):
+    def __init__(self, data_dir, profile, old_dir=None):
         self.profile = profile
-        self.path = os.path.join(cache_dir, f"picklist_{profile}.json")
+        self.path = os.path.join(data_dir, f"picklist_{profile}.json")
+        if old_dir:
+            from .userfiles import moved_from
+            moved_from(old_dir, self.path)
 
     def _load(self):
         """Read from the file each time, so two viewers on the same profile don't undo each other."""

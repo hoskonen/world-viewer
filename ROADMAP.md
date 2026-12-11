@@ -58,13 +58,16 @@ pay off when patching area mods. Each one stands on its own.
   4. **Hand-off: three paths, from classic to direct.**
      - **Classic:** copy the IDs (load-order FormIDs for the CK, `Plugin.esp:ID` for xEdit) and set
        the flag one by one in the CK or xEdit. This works today, one ref at a time.
-     - **Middle ground (do this first): the xEdit hand-off.** Planned with the user, 2026-12-09:
+     - **Middle ground (do this first): the xEdit hand-off.** Built 2026-12-10 (README, "For xEdit").
+       Run in xEdit by the user on 2026-12-11 and it works, including creating a new patch when the
+       named one isn't loaded. The user's verdict: the round trip is long, but well worth it for
+       big patching jobs; for a couple of objects the CK is quicker. Planned with the user, 2026-12-09:
        - **The script lives in this repo**, as `xedit/hoskope - Disable refs into patch.pas`, so the
          script and the list format change together. It's copied into SSEEdit's `Edit Scripts`
          folder to run (the README says how). The copy there now becomes the old version.
        - **One file per plugin.** A run handles one source plugin's refs, so each run adds just that
          plugin as a master and can be checked in xEdit before the next. The viewer writes
-         `F:\ClaudeTemp\world-viewer\disable\<patch>\<plugin>.txt`, one per winning plugin in the
+         `xedit\lists\<patch>\<plugin>.txt` (in the app since 2026-12-11), one per winning plugin in the
          list. "Plugin" means the **winning** plugin: the override is copied from the winning
          record, so its edits are kept, and the patch needs it as a master.
        - **The target patch is named in the file.** The disable list window gets "Write for xEdit"
@@ -106,6 +109,12 @@ pay off when patching area mods. Each one stands on its own.
      - **Direct:** the esp toolkit's `patch.py` builds the patch from the list (`Patch.copy()` +
        the Initially Disabled flag) into `F:\ClaudeTemp`, for the user to install. Good for a new patch. Extending an
        existing patch in place is riskier (it may be open in the CK), so leave that to xEdit.
+     - **Later idea: start xEdit from the viewer** (the user, 2026-12-11: "if there was something like
+       xEdit CLI this could be done inside the viewer"). To look into, unverified: xEdit has
+       command-line options (game mode, `-autoload`, a script to run), and MO2 can start one of its
+       executables from the command line so xEdit gets the virtual Data folder. The viewer could then
+       write the list and launch xEdit with the script and file, leaving only the save to the user.
+       Check what xEdit 4.1.5f really accepts before planning.
   The viewer itself stays read-only: it writes only the list, never a plugin.
 - **Hidden objects: a view-only list** (the user, 2026-12-09). To reveal a big part of an area (look
   behind a wall, under a roof, into a crowded corner), hide a few meshes, keep them hidden while working,
@@ -118,6 +127,11 @@ pay off when patching area mods. Each one stands on its own.
   - Hidden refs drop out of picking, the rectangle and the name labels, but problems still count them
     (they're still in the game).
   - Also: a "selection and its neighbours" mode that hides everything else.
+- **Shortcuts and a short how-to in the page** (the user, 2026-12-10). One place that lists every
+  mouse and key action (click, shift-click, shift-drag, alt-shift-drag, double-click, F, Backspace,
+  Esc, arrows, drag and right-drag), plus two or three lines on the main jobs (find a problem, see what
+  a mod does, collect a disable list). A **?** button in the view's corner and the **?** key open it as a
+  small overlay. The bottom help line gets too long already; it could shrink to "? for help".
 - **Code audit** (the user, 2026-12-09). The project grew fast. Do a review pass for code quality:
   - `static/app.js` is over 2,000 lines: split it into modules (state, scene building, selection and
     picking, panels and lists, disable list, problems, overlay);

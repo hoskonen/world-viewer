@@ -137,6 +137,7 @@
   <div id="objlabels"></div>
   <div id="key"></div>
   <div id="rect" hidden></div>
+  <div id="groundtip" hidden></div>
   <div id="details" hidden>
     <div class="dhead">
       <button id="det-back" title="Back to the previous view and selection (Backspace)" disabled>&larr; Back</button>
@@ -156,6 +157,7 @@
         <label title="Pink outlines on the objects in the list"><input type="checkbox" id="pl-show" checked> outline</label>
         <label title="Draw the area as if everything in the list were disabled at start: they become ghosts (or vanish, with 'draw as ghosts' off), their clips and other problems go away, and the status line says how the problem count changes. Nothing is written anywhere"><input type="checkbox" id="pl-preview"> preview disabled</label>
         <button id="pl-select" title="Select the ones in this scene">Select these</button>
+        <button id="pl-xedit" title="Write the list as ID files for the xEdit script that copies the refs into a patch and sets Initially Disabled">For xEdit…</button>
         <button id="pl-copy" title="Copy the list: Plugin.esp:ID per line, with base and plugin as a comment">Copy</button>
         <button id="pl-clear" title="Empty the list (Undo brings it back)">Clear</button>
       </div>

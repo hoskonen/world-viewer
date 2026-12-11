@@ -96,6 +96,15 @@
       "group": "test"
     },
     {
+      "label": "World viewer: xEdit hand-off tests",
+      "type": "process",
+      "command": "python",
+      "args": ["tests/test_handoff.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
       "label": "World viewer: disable list tests",
       "type": "process",
       "command": "python",
